@@ -25,9 +25,19 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 1. 工具栏”开始”选项卡中找到OneFinder工具栏，点击”全文搜索”<br>
 <img src=”UI-2.png” width=”400” alt=”OneFinder 界面预览”>
 
-2. 在搜索框输入关键词，按 Enter 或点击”搜索”
-3. 等待扫描完成（底部状态栏显示当前扫描进度）
-4. 双击结果列表中的条目，OneNote 会自动跳转到对应页面
+2. 在搜索框输入关键词，停止输入约 0.3 秒后自动搜索（也可以按 Enter 或点击”搜索”）。结果边扫描边显示，最近修改的页面先出现
+3. 底部状态栏显示扫描进度，搜索过程中就可以跳转结果
+4. 双击结果列表中的条目，OneNote 会跳转到对应页面。OneNote 最小化时会恢复它的窗口，焦点仍留在 OneFinder
+
+### 快捷键
+
+| 按键 | 作用 |
+|------|------|
+| ↓（在搜索框中） | 进入结果列表 |
+| Enter（在结果列表中） | 跳转到选中的页面，焦点留在 OneFinder，可以继续浏览 |
+| Ctrl+Enter | 跳转并切换到 OneNote |
+| Ctrl+F | 回到搜索框 |
+| Esc | 依次为：取消搜索 → 清空搜索框 → 关闭窗口 |
 
 ### 更新：**最近修改记录**
 
@@ -35,7 +45,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 ### 注意事项
 
-- 回收站中的页面、受密码保护的页面会被自动跳过
+- 回收站中的页面、未解锁的加密分区会被自动跳过；已解锁的加密分区可以搜索，但内容不写入缓存
 - 同一页最多显示5条匹配结果 [5/5]
 - 笔记本越多、页面越多搜索越慢，关键词仅支持完全匹配
 - 单个笔记本页面过多时，搜索期间OneNote可能会短暂未响应（由于 OneNote COM API 的架构限制，OneFinder 必须逐页调用 `GetPageContent()` 由 OneNote 主进程同步处理）
@@ -58,7 +68,9 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 │   ├── Strings.en-US.resx        # 英文资源
 │   ├── MainForm.cs
 │   ├── OneNoteService.cs
-│   └── OneNoteScheduler.cs
+│   ├── OneNoteScheduler.cs
+│   ├── OneNoteLauncher.cs        # OneNote 未运行时以正常方式启动它
+│   └── PageTextCache.cs          # 页面文本缓存（内存 + 磁盘）
 └── OneFinder.AddIn/              # .NET Framework 4.8 COM AddIn
     ├── OneFinder.AddIn.csproj
     ├── AddIn.cs
@@ -111,7 +123,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 | 最近修改页面数量 | `MainForm.cs` → `LoadRecentPages()` 中 `: 10` | 空搜索或首次打开时显示的最近页面数 |
 | 预览文本最大长度 | `OneNoteService.cs` → `ExtractPagePreview()` 中 `maxLength: 120` | 最近页面行 2 预览的字符数上限 |
 | 预览占位文本过滤 | `OneNoteService.cs` → `ExtractPagePreview()` 中的 `text.Equals("Def.", ...)` 判断 | 跳过无意义的占位段落（如仅含 `Def.`），可追加其他忽略词 |
-| 预览刷新限流间隔 | `MainForm.cs` → `_previewRefreshTimer` 的 `Interval = 200`（毫秒） | 渐进加载预览时列表重绘的最短间隔，避免闪烁 |
+| 预览刷新限流间隔 | `MainForm.cs` → `_previewRefreshTimer` 的 `Interval = 1000`（毫秒） | 渐进加载预览时列表重绘的最短间隔，避免闪烁 |
 | 搜索结果每页最多匹配数 | `OneNoteService.cs` → `snippets.Count >= 5` | 同一页面在搜索结果中最多显示多少条命中片段 |
 | 搜索结果行高 | `MainForm.cs` → `ItemHeight = (int)Math.Round(88 * DpiScale)` | 每条搜索结果在 100% 缩放下的高度（像素），按系统缩放比例换算 |
 | 窗口默认尺寸 | `MainForm.cs` → `Size = new Size(950, 990)` | 首次启动或无已保存尺寸时的窗口大小 |

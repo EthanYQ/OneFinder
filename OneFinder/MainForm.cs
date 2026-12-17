@@ -31,6 +31,19 @@ namespace OneFinder
         [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         private const int SW_RESTORE = 9;
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+        private const int SW_SHOWMAXIMIZED = 3;
+        private const int SW_SHOWNOACTIVATE = 4;
+        private const int WPF_RESTORETOMAXIMIZED = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPLACEMENT
+        {
+            public int length, flags, showCmd;
+            public int minX, minY, maxX, maxY;
+            public int normalLeft, normalTop, normalRight, normalBottom;
+        }
 
         // Color Scheme
         public static class ModernColors
@@ -1066,16 +1079,24 @@ namespace OneFinder
         }
 
         // Navigation
+        // 双击：OneNote 最小化时恢复它的窗口但不抢焦点；未最小化时行为不变
         private void ResultList_DoubleClick(object? sender, EventArgs e) =>
-            NavigateToSelected(keepFocus: false);
+            NavigateToSelected(keepFocus: false, restoreQuietly: true);
 
-        private void NavigateToSelected(bool keepFocus)
+        private void NavigateToSelected(bool keepFocus, bool restoreQuietly = false)
         {
             int idx = _resultList.SelectedIndex;
             if (idx < 0 || idx >= _currentResults.Count) return;
 
             var match = _currentResults[idx];
-            _ = _scheduler.RunUrgent(svc => svc.NavigateToPage(match.PageId, match.ObjectId))
+            // OneNote 最小化时，NavigateTo 恢复窗口会同时激活 OneNote、抢走焦点：先自己恢复窗口但不激活
+            bool quiet = keepFocus || restoreQuietly;
+            bool restored = false;
+            _ = _scheduler.RunUrgent(svc =>
+                {
+                    if (quiet) restored = RestoreOneNoteWithoutActivation();
+                    svc.NavigateToPage(match.PageId, match.ObjectId);
+                })
                 .ContinueWith(t =>
                 {
                     if (t.IsFaulted)
@@ -1087,16 +1108,71 @@ namespace OneFinder
                         BeginInvoke(() => MessageBox.Show(msg, "OneFinder",
                             MessageBoxButtons.OK, MessageBoxIcon.Warning));
                     }
-                    else if (keepFocus)
+                    else if (keepFocus || restored)
                     {
-                        // OneNote 跳转后会抢走焦点；稍等片刻再把焦点拉回列表，便于继续浏览
-                        Task.Delay(150).ContinueWith(_ => BeginInvoke(() =>
-                        {
-                            ForceActivate();
-                            _resultList.Focus();
-                        }), TaskScheduler.Default);
+                        // OneNote 仍可能在跳转后抢走焦点：盯一会儿前台窗口，被抢就拉回列表，便于继续浏览
+                        _ = KeepFocusAfterNavigateAsync();
                     }
                 }, TaskScheduler.Default);
+        }
+
+        /// <summary>OneNote 的主窗口；OneNote 未运行或没有主窗口时为 IntPtr.Zero</summary>
+        private static IntPtr FindOneNoteMainWindow()
+        {
+            var processes = System.Diagnostics.Process.GetProcessesByName("ONENOTE");
+            try
+            {
+                foreach (var p in processes)
+                    if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle;
+                return IntPtr.Zero;
+            }
+            finally { foreach (var p in processes) p.Dispose(); }
+        }
+
+        /// <summary>
+        /// OneNote 最小化时恢复它的窗口但不激活。返回 true 表示恢复了窗口。
+        /// 最小化前是最大化的窗口没有"不激活地恢复成最大化"的参数，只能用 SW_SHOWMAXIMIZED，
+        /// 被激活的焦点由 <see cref="KeepFocusAfterNavigateAsync"/> 拉回。
+        /// </summary>
+        private static bool RestoreOneNoteWithoutActivation()
+        {
+            IntPtr hwnd = FindOneNoteMainWindow();
+            if (hwnd == IntPtr.Zero || !IsIconic(hwnd)) return false;
+
+            var placement = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
+            bool toMaximized = GetWindowPlacement(hwnd, ref placement)
+                && (placement.flags & WPF_RESTORETOMAXIMIZED) != 0;
+            ShowWindow(hwnd, toMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE);
+            return true;
+        }
+
+        private static bool IsOneNoteWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            try
+            {
+                using var p = System.Diagnostics.Process.GetProcessById((int)pid);
+                return string.Equals(p.ProcessName, "ONENOTE", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>跳转后约 1 秒内，OneNote 一旦抢到前台，就把 OneFinder 拉回前台并聚焦结果列表</summary>
+        private async Task KeepFocusAfterNavigateAsync()
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                await Task.Delay(50).ConfigureAwait(false);
+                if (IsDisposed || !IsHandleCreated) return;
+                if (!IsOneNoteWindow(GetForegroundWindow())) continue;
+
+                BeginInvoke(() =>
+                {
+                    ForceActivate();
+                    _resultList.Focus();
+                });
+            }
         }
 
         /// <summary>搜索条件（关键词 + 范围），用于判断边输入边搜索时条件是否变化</summary>
