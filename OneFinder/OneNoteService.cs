@@ -13,6 +13,26 @@ using Application = Microsoft.Office.Interop.OneNote.Application;
 namespace OneFinder
 {
     /// <summary>
+    /// 一处匹配的上下文片段；高亮位置单独记录，不在文字里插标记（原文可能含方括号）
+    /// </summary>
+    public sealed record SnippetText(string Text, int HighlightStart, int HighlightLength);
+
+    /// <summary>
+    /// 搜索中被跳过的范围，用于告诉用户哪些内容没有搜到
+    /// </summary>
+    public sealed class SearchStats
+    {
+        public int LockedSections;
+        public int FailedPages;
+    }
+
+    /// <summary>
+    /// 待扫描的页面（来自目录树）
+    /// </summary>
+    public sealed record PageRef(string NotebookName, string SectionName, string PageName,
+        string PageId, string LastModifiedRaw, DateTime LastModified, bool Encrypted);
+
+    /// <summary>
     /// 代表一个匹配到的 OneNote 页面
     /// </summary>
     public class PageResult
@@ -30,7 +50,7 @@ namespace OneFinder
         /// <summary>
         /// 命中片段列表（包含前后文）
         /// </summary>
-        public List<string> Snippets { get; set; } = new();
+        public List<SnippetText> Snippets { get; set; } = new();
 
         /// <summary>
         /// 命中对象的 ID 列表（用于页内导航）
@@ -45,7 +65,7 @@ namespace OneFinder
             string basePath = ToString();
             if (Snippets.Count == 0) return basePath;
 
-            string firstSnippet = Snippets[0];
+            string firstSnippet = Snippets[0].Text;
             if (Snippets.Count > 1)
                 return $"{basePath}\n    {firstSnippet} … ({Loc.Fmt("MatchCountSuffix", Snippets.Count - 1)})";
             else
@@ -64,6 +84,11 @@ namespace OneFinder
         public string PageId       { get; set; } = string.Empty;
 
         public string Snippet { get; set; } = string.Empty;
+
+        /// <summary>片段中高亮的起始位置和长度；-1 表示不高亮（如最近修改列表的预览）</summary>
+        public int HighlightStart { get; set; } = -1;
+        public int HighlightLength { get; set; }
+
         public string? ObjectId { get; set; }
         public int MatchIndex { get; set; }
         public int TotalMatches { get; set; }
@@ -270,7 +295,7 @@ namespace OneFinder
                     PageName         = pageName,
                     PageId           = pageId,
                     LastModifiedTime = lastModified,
-                    Snippets         = new List<string>(),
+                    Snippets         = new List<SnippetText>(),
                     HitObjectIds     = new List<string>(),
                 }, lastModified));
             }
@@ -370,10 +395,16 @@ namespace OneFinder
         }
 
         /// <summary>
-        /// 执行页面搜索（XML 级文本匹配）
+        /// 执行页面搜索（XML 级全文匹配，逐页扫描、不依赖 Windows Search 索引）。
+        /// 按页面最后修改时间倒序扫描；每找到一个命中页面就调用 onResult，便于界面实时显示。
+        /// 未修改的页面直接使用 PageTextCache 中的文本，跳过 GetPageContent。
         /// </summary>
         public List<PageResult> Search(string query, bool currentNotebookOnly = false,
-            bool fastSearch = false, Action<string>? progress = null,
+            Action<PageResult>? onResult = null,
+            Action<int, int>? onProgress = null,
+            Action<string>? onMessage = null,
+            Action? yieldPoint = null,
+            SearchStats? stats = null,
             CancellationToken cancellationToken = default)
         {
             if (_app == null) throw new ObjectDisposedException(nameof(OneNoteService));
@@ -381,6 +412,8 @@ namespace OneFinder
 
             var results = new List<PageResult>();
             string normalizedQuery = NormalizeWhitespace(query);
+            var cache = PageTextCache.Shared;
+            cache.EnsureLoaded();
 
             _app.GetHierarchy(null, HierarchyScope.hsPages, out string hierarchyXml);
             var hierarchy = XDocument.Parse(hierarchyXml);
@@ -396,95 +429,193 @@ namespace OneFinder
 
                 if (string.IsNullOrEmpty(currentNotebookId))
                 {
-                    progress?.Invoke(Loc.Get("CannotGetCurrentNotebook"));
+                    onMessage?.Invoke(Loc.Get("CannotGetCurrentNotebook"));
                     currentNotebookOnly = false;
                 }
             }
 
-            foreach (var notebook in hierarchy.Descendants(NS + "Notebook"))
+            // 1. 从目录树收集待扫描页面（最近修改的在前）
+            var pages = CollectPages(hierarchy, currentNotebookOnly ? currentNotebookId : null, stats);
+            onProgress?.Invoke(0, pages.Count);
+
+            // 3. 逐页匹配
+            for (int i = 0; i < pages.Count; i++)
             {
+                // 让出点：先执行用户的跳转等优先请求，再读下一页
+                yieldPoint?.Invoke();
                 cancellationToken.ThrowIfCancellationRequested();
+                var p = pages[i];
 
-                string nbId = notebook.Attribute("ID")?.Value ?? string.Empty;
-                string nbName = DecodeOneNoteName(notebook.Attribute("name")?.Value ?? Loc.Get("UnnamedNotebook"));
-
-                // 跳过回收站笔记本
-                if (notebook.Attribute("isInRecycleBin")?.Value == "true") continue;
-
-                if (currentNotebookOnly && !string.IsNullOrEmpty(currentNotebookId) && nbId != currentNotebookId)
+                try
                 {
-                    continue;
-                }
+                    var blocks = GetPageBlocks(p);
 
-                progress?.Invoke(Loc.Fmt("ScanningNotebook", nbName));
+                    var snippets = new List<SnippetText>();
+                    var hitObjectIds = new List<string>();
+                    MatchTextBlocks(blocks, normalizedQuery, snippets, hitObjectIds);
 
-                foreach (var section in notebook.Descendants(NS + "Section"))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    if (section.Attribute("locked")?.Value == "true") continue;
-                    if (section.Attribute("isInRecycleBin")?.Value == "true") continue;
-
-                    string secName = DecodeOneNoteName(section.Attribute("name")?.Value ?? Loc.Get("UnnamedSection"));
-
-                    foreach (var page in section.Elements(NS + "Page"))
+                    if (snippets.Count > 0)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        string pageId   = page.Attribute("ID")?.Value ?? string.Empty;
-                        string pageName = DecodeOneNoteName(page.Attribute("name")?.Value ?? Loc.Get("UnnamedPage"));
-
-                        if (string.IsNullOrEmpty(pageId)) continue;
-
-                        // 跳过回收站中的页面
-                        if (page.Attribute("isInRecycleBin")?.Value == "true") continue;
-
-                        try
+                        var result = new PageResult
                         {
-                            // 获取页面 XML（piBasic 跳过图片/附件二进制数据，仅保留文本结构）
-                            _app.GetPageContent(pageId, out string pageXml,
-                                PageInfo.piBasic, XMLSchema.xs2013);
-                            var snippets = new List<string>();
-                            var hitObjectIds = new List<string>();
-
-                            if (fastSearch)
-                            {
-                                ExtractTextMatchesFast(pageXml, normalizedQuery, snippets, hitObjectIds);
-                            }
-                            else
-                            {
-                                var pageDoc = XDocument.Parse(pageXml);
-                                ExtractTextMatches(pageDoc, normalizedQuery, snippets, hitObjectIds, fastSearch: false);
-                            }
-
-                            if (snippets.Count > 0)
-                            {
-                                results.Add(new PageResult
-                                {
-                                    NotebookName = nbName,
-                                    SectionName  = secName,
-                                    PageName     = pageName,
-                                    PageId       = pageId,
-                                    Snippets     = snippets,
-                                    HitObjectIds = hitObjectIds,
-                                });
-                            }
-                        }
-                        catch (Exception)
-                        {
-                            // Skip this page on error (locked, corrupted, or insufficient permissions)
-                        }
+                            NotebookName = p.NotebookName,
+                            SectionName  = p.SectionName,
+                            PageName     = p.PageName,
+                            PageId       = p.PageId,
+                            Snippets     = snippets,
+                            HitObjectIds = hitObjectIds,
+                        };
+                        results.Add(result);
+                        onResult?.Invoke(result);
                     }
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // 跳过读取失败的页面（损坏、权限不足等），计入统计告诉用户
+                    if (stats != null) stats.FailedPages++;
+                }
 
+                onProgress?.Invoke(i + 1, pages.Count);
+            }
+
+            // 完整扫描了所有笔记本时，清理缓存中已不存在的页面
+            if (!currentNotebookOnly)
+            {
+                cache.Prune(new HashSet<string>(pages.Select(p => p.PageId), StringComparer.Ordinal));
             }
 
             return results;
         }
 
-        private void ExtractTextMatchesFast(string pageXml, string query,
-            List<string> snippets, List<string> hitObjectIds)
+        /// <summary>
+        /// 从目录树收集页面，按最后修改时间倒序。notebookId 为 null 时收集所有笔记本。
+        /// 跳过回收站；锁定（加密未解锁）的分区计入 stats.LockedSections。
+        /// </summary>
+        private List<PageRef> CollectPages(XDocument hierarchy, string? notebookId, SearchStats? stats)
         {
+            var pages = new List<PageRef>();
+            foreach (var notebook in hierarchy.Descendants(NS + "Notebook"))
+            {
+                // 跳过回收站笔记本
+                if (notebook.Attribute("isInRecycleBin")?.Value == "true") continue;
+
+                string nbId = notebook.Attribute("ID")?.Value ?? string.Empty;
+                if (notebookId != null && nbId != notebookId) continue;
+
+                string nbName = DecodeOneNoteName(notebook.Attribute("name")?.Value ?? Loc.Get("UnnamedNotebook"));
+
+                foreach (var section in notebook.Descendants(NS + "Section"))
+                {
+                    if (section.Attribute("isInRecycleBin")?.Value == "true") continue;
+                    if (section.Attribute("locked")?.Value == "true")
+                    {
+                        if (stats != null) stats.LockedSections++;
+                        continue;
+                    }
+
+                    string secName = DecodeOneNoteName(section.Attribute("name")?.Value ?? Loc.Get("UnnamedSection"));
+
+                    // 加密分区（已解锁才会走到这里）：可以搜索，但内容不写入缓存
+                    bool encrypted = section.Attribute("encrypted")?.Value == "true";
+
+                    foreach (var page in section.Elements(NS + "Page"))
+                    {
+                        string pageId = page.Attribute("ID")?.Value ?? string.Empty;
+                        if (string.IsNullOrEmpty(pageId)) continue;
+
+                        // 跳过回收站中的页面
+                        if (page.Attribute("isInRecycleBin")?.Value == "true") continue;
+
+                        string lastModifiedStr = page.Attribute("lastModifiedTime")?.Value ?? string.Empty;
+                        DateTime.TryParse(lastModifiedStr, null,
+                            System.Globalization.DateTimeStyles.RoundtripKind, out DateTime lastModified);
+
+                        pages.Add(new PageRef(nbName, secName,
+                            DecodeOneNoteName(page.Attribute("name")?.Value ?? Loc.Get("UnnamedPage")),
+                            pageId, lastModifiedStr, lastModified, encrypted));
+                    }
+                }
+            }
+
+            // 最近修改的页面优先（稳定排序，同一时间保持目录顺序）
+            return pages.OrderByDescending(p => p.LastModified).ToList();
+        }
+
+        /// <summary>
+        /// 取页面的文本块：未修改的页面用缓存，否则读取页面 XML 并写入缓存
+        /// </summary>
+        private PageTextCache.TextBlock[] GetPageBlocks(PageRef p)
+        {
+            var cache = PageTextCache.Shared;
+
+            // 加密分区的内容不缓存（磁盘缓存是明文），每次实时读取；清掉旧版本可能留下的缓存
+            if (p.Encrypted)
+            {
+                cache.Remove(p.PageId);
+                _app!.GetPageContent(p.PageId, out string encryptedXml, PageInfo.piBasic, XMLSchema.xs2013);
+                return ExtractTextBlocks(encryptedXml);
+            }
+
+            var blocks = cache.TryGet(p.PageId, p.LastModifiedRaw);
+            if (blocks != null) return blocks;
+
+            // piBasic 跳过图片/附件二进制数据，仅保留文本结构
+            _app!.GetPageContent(p.PageId, out string pageXml, PageInfo.piBasic, XMLSchema.xs2013);
+            blocks = ExtractTextBlocks(pageXml);
+            cache.Set(p.PageId, p.LastModifiedRaw, blocks);
+            return blocks;
+        }
+
+        /// <summary>
+        /// 后台预热：列出所有笔记本的页面（最近修改的在前）
+        /// </summary>
+        public List<PageRef> GetAllPages()
+        {
+            if (_app == null) throw new ObjectDisposedException(nameof(OneNoteService));
+            PageTextCache.Shared.EnsureLoaded();
+            _app.GetHierarchy(null, HierarchyScope.hsPages, out string hierarchyXml);
+            return CollectPages(XDocument.Parse(hierarchyXml), null, null);
+        }
+
+        /// <summary>
+        /// 后台预热：从 start 开始把页面文本读进缓存，最多占用 budgetMs 毫秒，返回下一个要处理的序号。
+        /// 分段执行，让搜索等其他请求可以插在两段之间。
+        /// </summary>
+        public int WarmCache(List<PageRef> pages, int start, int budgetMs,
+            Action? yieldPoint, CancellationToken cancellationToken)
+        {
+            if (_app == null) throw new ObjectDisposedException(nameof(OneNoteService));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int i = start;
+            while (i < pages.Count && clock.ElapsedMilliseconds < budgetMs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yieldPoint?.Invoke();
+                if (pages[i].Encrypted)
+                {
+                    // 加密分区不预热（不缓存），只清掉可能残留的旧缓存
+                    PageTextCache.Shared.Remove(pages[i].PageId);
+                    i++;
+                    continue;
+                }
+                try { GetPageBlocks(pages[i]); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { }
+                i++;
+            }
+            return i;
+        }
+
+        /// <summary>预热完成后清理缓存中已删除的页面</summary>
+        public void PruneCache(List<PageRef> livePages) =>
+            PageTextCache.Shared.Prune(new HashSet<string>(livePages.Select(p => p.PageId), StringComparer.Ordinal));
+
+        /// <summary>
+        /// 把页面 XML 中的每个 &lt;T&gt; 元素清理为纯文本，并记录其所在 OE 的 objectID（用于页内导航）
+        /// </summary>
+        private PageTextCache.TextBlock[] ExtractTextBlocks(string pageXml)
+        {
+            var blocks = new List<PageTextCache.TextBlock>();
+
             using var stringReader = new StringReader(pageXml);
             using var xmlReader = XmlReader.Create(stringReader, new XmlReaderSettings
             {
@@ -519,7 +650,7 @@ namespace OneFinder
                         }
 
                         string rawText = xmlReader.ReadInnerXml();
-                        if (!MightContainQueryFast(rawText, query))
+                        if (string.IsNullOrWhiteSpace(rawText))
                         {
                             continue;
                         }
@@ -530,25 +661,7 @@ namespace OneFinder
                             continue;
                         }
 
-                        int index = text.IndexOf(query, SearchComparison);
-                        if (index < 0)
-                        {
-                            continue;
-                        }
-
-                        snippets.Add(ExtractSnippet(text, index, query.Length));
-
-                        string? objectId = GetCurrentObjectId(oeStack);
-                        if (!string.IsNullOrEmpty(objectId))
-                        {
-                            hitObjectIds.Add(objectId);
-                        }
-
-                        if (snippets.Count >= 5)
-                        {
-                            return;
-                        }
-
+                        blocks.Add(new PageTextCache.TextBlock(text, GetCurrentObjectId(oeStack)));
                         continue;
 
                     case XmlNodeType.EndElement:
@@ -563,42 +676,40 @@ namespace OneFinder
                         break;
                 }
             }
+
+            return blocks.ToArray();
         }
 
-        private void ExtractTextMatches(XDocument pageDoc, string query,
-            List<string> snippets, List<string> hitObjectIds, bool fastSearch)
+        private void MatchTextBlocks(PageTextCache.TextBlock[] blocks, string query,
+            List<SnippetText> snippets, List<string> hitObjectIds)
         {
-            foreach (var textElement in pageDoc.Descendants(NS + "T"))
+            foreach (var block in blocks)
             {
-                if (fastSearch && !MightContainQueryFast(textElement, query))
+                int index = block.Text.IndexOf(query, SearchComparison);
+                if (index < 0)
                 {
                     continue;
                 }
 
-                string text = BuildSearchableTextMirror(textElement, fastSearch);
-                if (string.IsNullOrWhiteSpace(text)) continue;
+                snippets.Add(ExtractSnippet(block.Text, index, query.Length));
 
-                int index = text.IndexOf(query, SearchComparison);
-
-                if (index >= 0)
+                if (!string.IsNullOrEmpty(block.ObjectId))
                 {
-                    string snippet = ExtractSnippet(text, index, query.Length);
-                    snippets.Add(snippet);
+                    hitObjectIds.Add(block.ObjectId);
+                }
 
-                    var oeElement = textElement.Ancestors(NS + "OE").FirstOrDefault();
-                    if (oeElement != null)
-                    {
-                        string? objectId = oeElement.Attribute("objectID")?.Value;
-                        if (!string.IsNullOrEmpty(objectId))
-                            hitObjectIds.Add(objectId);
-                    }
-
-                    if (snippets.Count >= 5) break;
+                if (snippets.Count >= 5)
+                {
+                    return;
                 }
             }
         }
 
-        private string ExtractSnippet(string text, int matchIndex, int matchLength, int contextLength = 30)
+        /// <summary>
+        /// 取匹配处前后各 contextLength 个字符作为片段，记录高亮位置。
+        /// text 已经过空白规范化，截取后无需再处理。
+        /// </summary>
+        private SnippetText ExtractSnippet(string text, int matchIndex, int matchLength, int contextLength = 30)
         {
             int start = Math.Max(0, matchIndex - contextLength);
             int end = Math.Min(text.Length, matchIndex + matchLength + contextLength);
@@ -606,64 +717,15 @@ namespace OneFinder
             string prefix = start > 0 ? "…" : "";
             string suffix = end < text.Length ? "…" : "";
 
-            string snippet = text.Substring(start, end - start);
-
-            int highlightStart = matchIndex - start;
-            int highlightEnd = highlightStart + matchLength;
-
-            if (highlightStart >= 0 && highlightEnd <= snippet.Length)
-            {
-                snippet = snippet.Substring(0, highlightStart) +
-                         "[" + snippet.Substring(highlightStart, matchLength) + "]" +
-                         snippet.Substring(highlightEnd);
-            }
-
-            return NormalizeWhitespace(prefix + snippet + suffix);
-        }
-
-        private string BuildSearchableTextMirror(XElement textElement, bool fastSearch)
-        {
-            if (fastSearch && !textElement.HasElements)
-            {
-                return CleanFragmentToPlainText(textElement.Value, fastSearch: true);
-            }
-
-            var builder = new StringBuilder();
-            foreach (var node in textElement.Nodes())
-            {
-                AppendNodePlainText(node, builder, fastSearch);
-            }
-
-            if (builder.Length == 0)
-            {
-                AppendPlainTextFragment(textElement.Value, builder, fastSearch);
-            }
-
-            return NormalizeWhitespace(builder.ToString());
+            return new SnippetText(
+                prefix + text.Substring(start, end - start) + suffix,
+                prefix.Length + (matchIndex - start),
+                matchLength);
         }
 
         private string BuildSearchableTextMirror(string rawText, bool fastSearch)
         {
             return CleanFragmentToPlainText(rawText, fastSearch);
-        }
-
-        private void AppendNodePlainText(XNode node, StringBuilder builder, bool fastSearch)
-        {
-            switch (node)
-            {
-                case XCData cdata:
-                    AppendPlainTextFragment(cdata.Value, builder, fastSearch);
-                    break;
-                case XText text:
-                    AppendPlainTextFragment(text.Value, builder, fastSearch);
-                    break;
-                case XElement element:
-                    foreach (var child in element.Nodes())
-                    {
-                        AppendNodePlainText(child, builder, fastSearch);
-                    }
-                    break;
-            }
         }
 
         private void AppendPlainTextFragment(string fragment, StringBuilder builder, bool fastSearch)
@@ -743,33 +805,6 @@ namespace OneFinder
             return NormalizeWhitespace(text);
         }
 
-        private bool MightContainQueryFast(XElement textElement, string query)
-        {
-            return MightContainQueryFast(textElement.Value, query);
-        }
-
-        private bool MightContainQueryFast(string rawText, string query)
-        {
-            if (string.IsNullOrWhiteSpace(rawText)) return false;
-
-            if (rawText.IndexOf(query, SearchComparison) >= 0)
-            {
-                return true;
-            }
-
-            if (ContainsCleanupSensitiveSyntax(rawText))
-            {
-                return true;
-            }
-
-            if (query.IndexOf(' ') >= 0 || ContainsNonSpaceWhitespace(rawText))
-            {
-                return NormalizeWhitespace(rawText).IndexOf(query, SearchComparison) >= 0;
-            }
-
-            return false;
-        }
-
         private string? GetCurrentObjectId(Stack<(int Depth, string? ObjectId)> oeStack)
         {
             foreach (var (_, objectId) in oeStack)
@@ -808,19 +843,6 @@ namespace OneFinder
         private bool ContainsLiteralCData(string text)
         {
             return text.IndexOf("CDATA", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private bool ContainsNonSpaceWhitespace(string text)
-        {
-            foreach (char ch in text)
-            {
-                if (char.IsWhiteSpace(ch) && ch != ' ')
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private string TryConvertMarkupToPlainText(string text)

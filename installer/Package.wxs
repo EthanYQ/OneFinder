@@ -1,187 +1,233 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  OneFinder 安装包（单个 MSI，仅为当前用户安装，不需要管理员权限）
+
+  - 默认安装到 D:\Program Files\OneFinder（没有 D 盘时装到 %LocalAppData%\Programs\OneFinder），
+    向导里可以修改；升级时沿用上次的目录。
+  - 向导中选择界面语言，写入 HKCU\Software\OneFinder\Language（程序和加载项都读这里）。
+  - COM 注册和 OneNote 加载项注册都在 HKCU 下，与安装范围一致。
+  - 版本号由 build.ps1 从 Directory.Build.props 传入（-d Version=...）。
+  - 卸载时删除软件数据（%LocalAppData%\OneFinder、HKCU\Software\OneFinder、%TEMP% 下的日志）；
+    升级时旧版本会先被卸载，此时不删除。
+-->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package
     Name="OneFinder"
     Manufacturer="OneFinder Project"
-    Version="2.0.0"
+    Version="$(var.Version)"
     UpgradeCode="3F8A7B9C-1D2E-4F56-8A9B-0C1D2E3F4A5B"
-    Scope="perMachine">
+    Language="2052"
+    Codepage="936"
+    Scope="perUser">
 
-    <SummaryInformation Description="OneFinder - OneNote full-text search" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed." />
+    <SummaryInformation Description="OneFinder - OneNote 全文搜索" />
+    <!-- 同版本号的新构建也按升级处理（开发期间反复安装同一版本时不会出现两份） -->
+    <MajorUpgrade DowngradeErrorMessage="已经安装了更新版本的 OneFinder。"
+                  AllowSameVersionUpgrades="yes" />
     <MediaTemplate EmbedCab="yes" />
 
-    <!--
-      Check for .NET 8 Desktop Runtime (x64).
-      OneFinder.exe is published as framework-dependent, so the runtime must be present.
-      We search the well-known install path because the SDK-only install does not write
-      sharedfx registry keys (only the standalone Runtime installer does).
-    -->
-    <Property Id="DOTNET8_DESKTOP_INSTALLED">
-      <DirectorySearch Id="SearchDotNetDir"
-        Path="[ProgramFiles64Folder]dotnet\shared\Microsoft.WindowsDesktop.App"
-        Depth="1"
-        AssignToProperty="yes" />
-    </Property>
-    <Launch Condition="Installed OR DOTNET8_DESKTOP_INSTALLED"
-            Message="OneFinder requires the .NET 8 Desktop Runtime (x64). Please download and install it from https://aka.ms/dotnet8-desktop-runtime-win-x64 and then run this installer again." />
+    <!-- 需要 .NET 8 桌面运行时（x64）或更高版本 -->
+    <netfx:DotNetCompatibilityCheck
+      Property="DOTNET_RUNTIME_CHECK"
+      RuntimeType="desktop"
+      Platform="x64"
+      Version="8.0.0"
+      RollForward="major" />
+    <Launch Condition="Installed OR DOTNET_RUNTIME_CHECK=&quot;0&quot;"
+            Message="OneFinder 需要 .NET 8 桌面运行时（x64）或更高版本。请从 https://aka.ms/dotnet8-desktop-runtime-win-x64 下载安装后，再运行本安装程序。" />
 
-    <!-- Tell WixUI_InstallDir which directory ID to use for the install folder picker -->
+    <!--
+      旧版安装包是“为所有用户安装”。不同安装范围之间无法自动升级，
+      两者同时存在会导致 OneNote 加载项注册互相覆盖，所以先要求卸载旧版。
+    -->
+    <Property Id="OLD_MACHINE_INSTALL">
+      <RegistrySearch Root="HKLM" Bitness="always64"
+        Key="SOFTWARE\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\InprocServer32"
+        Name="CodeBase" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR NOT OLD_MACHINE_INSTALL"
+            Message="检测到旧版 OneFinder（为所有用户安装）。请先在“设置 → 应用 → 已安装的应用”中卸载旧版 OneFinder，并关闭 OneNote，然后重新运行本安装程序。" />
+
+    <!-- ===== 安装目录：上次的目录 > D:\Program Files\OneFinder > %LocalAppData%\Programs\OneFinder ===== -->
+    <Property Id="PREVIOUS_INSTALLFOLDER">
+      <RegistrySearch Root="HKCU" Key="Software\OneFinder" Name="InstallDir" Type="raw" />
+    </Property>
+    <Property Id="DRIVE_D_EXISTS">
+      <DirectorySearch Id="SearchDriveD" Path="D:\" Depth="0" AssignToProperty="yes" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderPrevious"
+                 Value="[PREVIOUS_INSTALLFOLDER]" Before="CostFinalize" Sequence="first"
+                 Condition="NOT Installed AND PREVIOUS_INSTALLFOLDER" />
+    <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderDriveD"
+                 Value="D:\Program Files\OneFinder\" After="SetInstallFolderPrevious" Sequence="first"
+                 Condition="NOT Installed AND NOT PREVIOUS_INSTALLFOLDER AND DRIVE_D_EXISTS" />
+
+    <!-- ===== 界面语言：上次的选择 > 按 Windows 区域判断（中文地区默认简体中文，其他默认英文） ===== -->
+    <Property Id="APP_LANGUAGE" Value="zh-CN" Secure="yes" />
+    <Property Id="PREVIOUS_LANGUAGE">
+      <RegistrySearch Root="HKCU" Key="Software\OneFinder" Name="Language" Type="raw" />
+    </Property>
+    <SetProperty Id="APP_LANGUAGE" Action="SetLanguagePrevious"
+                 Value="[PREVIOUS_LANGUAGE]" After="AppSearch" Sequence="first"
+                 Condition="PREVIOUS_LANGUAGE" />
+    <SetProperty Id="APP_LANGUAGE" Action="SetLanguageEnglish"
+                 Value="en-US" After="SetLanguagePrevious" Sequence="first"
+                 Condition="NOT PREVIOUS_LANGUAGE AND NOT (UserLanguageID=2052 OR UserLanguageID=1028 OR UserLanguageID=3076 OR UserLanguageID=5124 OR UserLanguageID=4100)" />
+
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <!-- 安装向导（定义在文件末尾）；Fragment 必须被引用才会打包进 MSI -->
+    <UIRef Id="OneFinderUI" />
 
     <Feature Id="Main" Title="OneFinder" Level="1">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="SatelliteFiles" />
       <ComponentGroupRef Id="AddinFiles" />
       <ComponentGroupRef Id="ComRegistry" />
+      <ComponentRef Id="UserSettings" />
+      <ComponentRef Id="CleanupUserData" />
       <ComponentRef Id="StartMenuShortcutComp" />
       <ComponentRef Id="DesktopShortcutComp" />
     </Feature>
 
   </Package>
 
-  <!-- Directory layout (WiX v5 style using StandardDirectory) -->
+  <!-- 目录：默认位置是 %LocalAppData%\Programs\OneFinder，由上面的 SetProperty 改到 D 盘或上次的目录 -->
   <Fragment>
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="OneFinder">
-        <Directory Id="SatelliteDir" Name="en-US" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="OneFinder">
+          <Directory Id="SatelliteDir" Name="en-US" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="AppMenuFolder" Name="OneFinder" />
     </StandardDirectory>
     <StandardDirectory Id="DesktopFolder" />
+    <StandardDirectory Id="TempFolder" />
   </Fragment>
 
-  <!-- Main app files (.NET 8 framework-dependent publish output) -->
+  <!--
+    程序文件。按“仅当前用户”安装的规范（ICE38），组件以 HKCU 注册表值作为 KeyPath，
+    文件本身不做 KeyPath；卸载时删除空目录（ICE64）。
+  -->
   <Fragment>
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
-      <Component Id="MainExe" Guid="*">
-        <File Id="OneFinderExe"
-              Source="$(var.PublishDir)OneFinder.exe"
-              KeyPath="yes" />
-      </Component>
-      <Component Id="MainDll" Guid="*">
-        <File Id="OneFinderDll"
-              Source="$(var.PublishDir)OneFinder.dll"
-              KeyPath="yes" />
-      </Component>
-      <Component Id="RuntimeConfig" Guid="*">
-        <File Id="OneFinderRuntimeConfig"
-              Source="$(var.PublishDir)OneFinder.runtimeconfig.json"
-              KeyPath="yes" />
-      </Component>
-      <Component Id="DepsJson" Guid="*">
-        <File Id="OneFinderDepsJson"
-              Source="$(var.PublishDir)OneFinder.deps.json"
-              KeyPath="yes" />
-      </Component>
-      <Component Id="OneNoteInterop" Guid="*">
-        <File Id="OneNoteInteropDll"
-              Source="$(var.PublishDir)Microsoft.Office.Interop.OneNote.dll"
-              KeyPath="yes" />
+      <Component Id="AppFilesComp" Guid="45F5EE8F-B5B7-4F6D-99A6-7EAB6B2F11B7">
+        <!-- 主程序（.NET 8 framework-dependent publish 输出） -->
+        <File Id="OneFinderExe" Source="$(var.PublishDir)OneFinder.exe" />
+        <File Id="OneFinderDll" Source="$(var.PublishDir)OneFinder.dll" />
+        <File Id="OneFinderRuntimeConfig" Source="$(var.PublishDir)OneFinder.runtimeconfig.json" />
+        <File Id="OneFinderDepsJson" Source="$(var.PublishDir)OneFinder.deps.json" />
+        <File Id="OneNoteInteropDll" Source="$(var.PublishDir)Microsoft.Office.Interop.OneNote.dll" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\OneFinder\Components" Name="AppFiles"
+                       Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
-  <!-- Satellite assembly (English resources) -->
+  <!-- 英文资源（附属程序集） -->
   <Fragment>
     <ComponentGroup Id="SatelliteFiles" Directory="SatelliteDir">
-      <Component Id="ResourcesEnUs" Guid="*">
-        <File Id="OneFinderResourcesEnUs"
-              Source="$(var.PublishDir)en-US\OneFinder.resources.dll"
-              KeyPath="yes" />
+      <Component Id="ResourcesEnUs" Guid="A9A0856C-6349-4ED8-8228-20E575749799">
+        <File Id="OneFinderResourcesEnUs" Source="$(var.PublishDir)en-US\OneFinder.resources.dll" />
+        <RemoveFolder Id="RemoveSatelliteDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\OneFinder\Components" Name="SatelliteFiles"
+                       Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
-  <!-- OneNote addin DLL (.NET Framework 4.8, loaded by OneNote via mscoree.dll) -->
+  <!-- OneNote 加载项 DLL（.NET Framework 4.8，由 OneNote 通过 mscoree.dll 加载） -->
   <Fragment>
     <ComponentGroup Id="AddinFiles" Directory="INSTALLFOLDER">
-      <Component Id="AddinDll" Guid="*">
-        <File Id="OneFinderAddinDll"
-              Source="$(var.AddinDir)OneFinder.AddIn.dll"
-              KeyPath="yes" />
+      <Component Id="AddinDll" Guid="E61C005D-7C92-490B-8527-04DE53356B46">
+        <File Id="OneFinderAddinDll" Source="$(var.AddinDir)OneFinder.AddIn.dll" />
+        <RegistryValue Root="HKCU" Key="Software\OneFinder\Components" Name="AddinFiles"
+                       Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>
 
   <!--
-    COM registration + OneNote addin activation
-    See: https://github.com/stevencohn/OneMore/blob/main/register-onemore.reg
+    COM 注册 + OneNote 加载项启用（全部在 HKCU 下，与“仅当前用户”安装范围一致）
+    参考：https://github.com/stevencohn/OneMore/blob/main/register-onemore.reg
 
     CLSID  : {6B29FC40-CA47-1067-B31D-00DD010662DA}
     ProgID : OneFinder.AddIn
-    OneNote loads the addin at startup via LoadBehavior=3
+    OneNote 启动时按 LoadBehavior=3 加载；加载项在 dllhost 代理进程中运行（AppID\DllSurrogate）
   -->
   <Fragment>
     <ComponentGroup Id="ComRegistry" Directory="INSTALLFOLDER">
 
-      <Component Id="Reg_ProgId" Guid="*">
-        <RegistryKey Root="HKCR" Key="OneFinder.AddIn">
-          <RegistryValue Type="string" Value="OneFinder.AddIn" />
+      <Component Id="Reg_ProgId">
+        <RegistryKey Root="HKCU" Key="Software\Classes\OneFinder.AddIn">
+          <RegistryValue Type="string" Value="OneFinder.AddIn" KeyPath="yes" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="OneFinder.AddIn\CLSID">
+        <RegistryKey Root="HKCU" Key="Software\Classes\OneFinder.AddIn\CLSID">
           <RegistryValue Type="string" Value="{6B29FC40-CA47-1067-B31D-00DD010662DA}" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="OneFinder.AddIn\CurVer">
+        <RegistryKey Root="HKCU" Key="Software\Classes\OneFinder.AddIn\CurVer">
           <RegistryValue Type="string" Value="OneFinder.AddIn.1" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="OneFinder.AddIn.1">
+        <RegistryKey Root="HKCU" Key="Software\Classes\OneFinder.AddIn.1">
           <RegistryValue Type="string" Value="OneFinder.AddIn" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="OneFinder.AddIn.1\CLSID">
+        <RegistryKey Root="HKCU" Key="Software\Classes\OneFinder.AddIn.1\CLSID">
           <RegistryValue Type="string" Value="{6B29FC40-CA47-1067-B31D-00DD010662DA}" />
         </RegistryKey>
       </Component>
 
-      <Component Id="Reg_AppId" Guid="*">
-        <RegistryKey Root="HKCR" Key="AppID\{6B29FC40-CA47-1067-B31D-00DD010662DA}">
-          <RegistryValue Type="string" Value="" />
+      <Component Id="Reg_AppId">
+        <RegistryKey Root="HKCU" Key="Software\Classes\AppID\{6B29FC40-CA47-1067-B31D-00DD010662DA}">
+          <RegistryValue Type="string" Value="" KeyPath="yes" />
           <RegistryValue Name="DllSurrogate" Type="string" Value="" />
         </RegistryKey>
       </Component>
 
-      <Component Id="Reg_Clsid" Guid="*">
-        <!-- CLSID entry -->
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}">
-          <RegistryValue Type="string" Value="OneFinder.AddIn" />
+      <Component Id="Reg_Clsid">
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}">
+          <RegistryValue Type="string" Value="OneFinder.AddIn" KeyPath="yes" />
           <RegistryValue Name="AppID" Type="string" Value="{6B29FC40-CA47-1067-B31D-00DD010662DA}" />
         </RegistryKey>
-        <!-- InprocServer32: CLR 4.0 loads the .NET 4.8 assembly via mscoree.dll -->
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\InprocServer32">
+        <!-- InprocServer32：CLR 4.0 通过 mscoree.dll 加载 .NET 4.8 程序集 -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\InprocServer32">
           <RegistryValue Type="string"  Value="mscoree.dll" />
           <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
           <RegistryValue Name="Class"          Type="string" Value="OneFinder.AddIn.AddIn" />
-          <RegistryValue Name="Assembly"       Type="string" Value="OneFinder.AddIn, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null" />
+          <RegistryValue Name="Assembly"       Type="string" Value="OneFinder.AddIn, Version=$(var.AddinAssemblyVersion), Culture=neutral, PublicKeyToken=null" />
           <RegistryValue Name="RuntimeVersion" Type="string" Value="v4.0.30319" />
           <RegistryValue Name="CodeBase"       Type="string" Value="file:///[INSTALLFOLDER]OneFinder.AddIn.dll" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\InprocServer32\1.0.0.0">
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\InprocServer32\$(var.AddinAssemblyVersion)">
           <RegistryValue Name="Class"          Type="string" Value="OneFinder.AddIn.AddIn" />
-          <RegistryValue Name="Assembly"       Type="string" Value="OneFinder.AddIn, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null" />
+          <RegistryValue Name="Assembly"       Type="string" Value="OneFinder.AddIn, Version=$(var.AddinAssemblyVersion), Culture=neutral, PublicKeyToken=null" />
           <RegistryValue Name="RuntimeVersion" Type="string" Value="v4.0.30319" />
           <RegistryValue Name="CodeBase"       Type="string" Value="file:///[INSTALLFOLDER]OneFinder.AddIn.dll" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\ProgID">
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\ProgID">
           <RegistryValue Type="string" Value="OneFinder.AddIn" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\VersionIndependentProgID">
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\VersionIndependentProgID">
           <RegistryValue Type="string" Value="OneFinder.AddIn" />
         </RegistryKey>
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\Programmable">
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\Programmable">
           <RegistryValue Type="string" Value="" />
         </RegistryKey>
-        <!-- .NET component category {62C8FE65-4EBB-45E7-B440-6E39B2CDBF29} -->
-        <RegistryKey Root="HKCR" Key="CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\Implemented Categories\{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}">
+        <!-- .NET 组件类别 {62C8FE65-4EBB-45E7-B440-6E39B2CDBF29} -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{6B29FC40-CA47-1067-B31D-00DD010662DA}\Implemented Categories\{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}">
           <RegistryValue Type="string" Value="" />
         </RegistryKey>
       </Component>
 
-      <!-- Tell OneNote to load this addin at startup (LoadBehavior=3) -->
-      <Component Id="Reg_OneNoteAddin" Guid="*">
+      <!-- OneNote 启动时加载本加载项（LoadBehavior=3） -->
+      <Component Id="Reg_OneNoteAddin">
         <RegistryKey Root="HKCU" Key="SOFTWARE\Microsoft\Office\OneNote\AddIns\OneFinder.AddIn">
           <RegistryValue Name="LoadBehavior"    Type="integer" Value="3" KeyPath="yes" />
           <RegistryValue Name="FriendlyName"    Type="string"  Value="OneFinder" />
@@ -189,27 +235,21 @@
           <RegistryValue Name="CommandLineSafe" Type="integer" Value="0" />
         </RegistryKey>
         <!--
-          防止 Office Resiliency 机制在 OneNote 意外崩溃后自动禁用本 AddIn。
+          防止 Office Resiliency 机制在 OneNote 意外崩溃后自动禁用本加载项。
           没有此键时，Office 检测到启动失败会将 LoadBehavior 改为 2 并记入
-          Resiliency\StartupItems，导致后续 OneNote 启动时 AddIn 反复加载失败。
+          Resiliency\StartupItems，导致后续 OneNote 启动时加载项反复加载失败。
         -->
         <RegistryKey Root="HKCU" Key="SOFTWARE\Microsoft\Office\16.0\OneNote\Resiliency\DoNotDisableAddinList">
           <RegistryValue Name="OneFinder.AddIn" Type="integer" Value="1" />
         </RegistryKey>
-        <!--
-          安装/升级时主动清除 Resiliency 机制留下的禁用记录，确保 LoadBehavior
-          被 Office 意外改为 2 后重装即可恢复，而无需用户手动修改注册表。
-        -->
+        <!-- 安装/升级时清除 Resiliency 留下的禁用记录，重装即可恢复 -->
         <RemoveRegistryValue Root="HKCU"
           Key="SOFTWARE\Microsoft\Office\16.0\OneNote\Resiliency\StartupItems"
           Name="OneFinder.AddIn" />
       </Component>
 
-      <!--
-        清理旧版名称 "OneFind.AddIn" 遗留的 AddIn 注册键（项目曾用名）。
-        若残留此键，OneNote 会同时尝试加载两个 AddIn，可能导致按钮重复或加载失败。
-      -->
-      <Component Id="Reg_CleanupOldAddin" Guid="*">
+      <!-- 清理旧名称 "OneFind.AddIn" 遗留的加载项注册（项目曾用名），避免按钮重复或加载失败 -->
+      <Component Id="Reg_CleanupOldAddin">
         <RemoveRegistryKey Root="HKCU"
           Key="SOFTWARE\Microsoft\Office\OneNote\AddIns\OneFind.AddIn"
           Action="removeOnInstall" />
@@ -220,13 +260,42 @@
     </ComponentGroup>
   </Fragment>
 
-  <!-- Start menu shortcut -->
+  <!-- 用户设置：界面语言、安装目录（供升级时沿用） -->
+  <Fragment>
+    <Component Id="UserSettings" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKCU" Key="Software\OneFinder" Name="Language"
+                     Type="string" Value="[APP_LANGUAGE]" />
+      <RegistryValue Root="HKCU" Key="Software\OneFinder" Name="InstallDir"
+                     Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+  <!--
+    卸载时删除软件数据：设置（window.json）、页面文本缓存（pagecache.bin，含笔记明文）、
+    注册表 HKCU\Software\OneFinder、%TEMP% 下的日志。
+    升级（UPGRADINGPRODUCTCODE 有值）时旧版本会先被卸载，这时保留数据。
+  -->
+  <Fragment>
+    <SetProperty Id="ONEFINDER_DATA_DIR" Value="[LocalAppDataFolder]OneFinder\"
+                 Before="CostInitialize" Sequence="execute" />
+    <Component Id="CleanupUserData" Directory="INSTALLFOLDER" Guid="7F68F214-2EBA-42BB-A637-FB55679EB42C">
+      <util:RemoveFolderEx On="uninstall" Property="ONEFINDER_DATA_DIR"
+                           Condition="NOT UPGRADINGPRODUCTCODE" />
+      <RemoveRegistryKey Root="HKCU" Key="Software\OneFinder" Action="removeOnUninstall" />
+      <RemoveFile Id="RemoveAppLog" Directory="TempFolder" Name="OneFinder.log" On="uninstall" />
+      <RemoveFile Id="RemoveAddinLog" Directory="TempFolder" Name="OneFinder.AddIn.log" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\OneFinder\Components" Name="CleanupUserData"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+  <!-- 开始菜单快捷方式 -->
   <Fragment>
     <DirectoryRef Id="AppMenuFolder">
-      <Component Id="StartMenuShortcutComp" Guid="*">
+      <Component Id="StartMenuShortcutComp">
         <Shortcut Id="StartMenuLink"
                   Name="OneFinder"
-                  Description="OneNote full-text search"
+                  Description="OneNote 全文搜索"
                   Target="[INSTALLFOLDER]OneFinder.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -236,13 +305,13 @@
     </DirectoryRef>
   </Fragment>
 
-  <!-- Desktop shortcut -->
+  <!-- 桌面快捷方式 -->
   <Fragment>
     <StandardDirectory Id="DesktopFolder">
-      <Component Id="DesktopShortcutComp" Guid="*">
+      <Component Id="DesktopShortcutComp">
         <Shortcut Id="DesktopLink"
                   Name="OneFinder"
-                  Description="OneNote full-text search"
+                  Description="OneNote 全文搜索"
                   Target="[INSTALLFOLDER]OneFinder.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\OneFinder"
@@ -252,15 +321,49 @@
   </Fragment>
 
   <!--
-    Language preference is managed by the bootstrapper (OneFinderSetup.exe),
-    which writes HKCU\Software\OneFinder\Language before launching msiexec.
-    The app reads HKCU first, so language can be changed by re-running Setup.exe.
+    向导：标准 WixUI_InstallDir（中文），在“欢迎”和“选择安装目录”之间插入“界面语言”页，
+    并跳过许可协议页（本项目没有单独的许可协议文本）。
   -->
-
-  <!-- UI: standard WixUI_InstallDir. Language selection is handled by the Burn bootstrapper. -->
   <Fragment>
-    <UI>
+    <UI Id="OneFinderUI">
       <ui:WixUI Id="WixUI_InstallDir" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LanguageDlg"
+               Order="10" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="LanguageDlg"
+               Order="10" />
+
+      <Dialog Id="LanguageDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44"
+                 TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15"
+                 Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}界面语言 / Display language" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15"
+                 Transparent="yes" NoPrefix="yes" Text="选择 OneFinder 的界面语言。Choose the display language." />
+
+        <Control Id="LanguageGroup" Type="RadioButtonGroup" X="25" Y="64" Width="320" Height="48"
+                 Property="APP_LANGUAGE" />
+
+        <Control Id="Hint" Type="Text" X="25" Y="124" Width="320" Height="30" NoPrefix="yes"
+                 Text="以后重新运行安装程序可以修改。You can change it later by running the installer again." />
+
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <RadioButtonGroup Property="APP_LANGUAGE">
+        <RadioButton Value="zh-CN" X="0" Y="0" Width="300" Height="18" Text="简体中文" />
+        <RadioButton Value="en-US" X="0" Y="24" Width="300" Height="18" Text="English" />
+      </RadioButtonGroup>
     </UI>
   </Fragment>
 
