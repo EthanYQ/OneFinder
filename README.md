@@ -13,12 +13,12 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 - Windows 10/11 x64
 - 已安装 Microsoft OneNote 或 Microsoft 365 OneNote 桌面版
-- 已安装 .NET 8 Desktop Runtime（x64）
-  
-  通过cmd命令`dotnet --list-runtimes`检测是否具备.NET 8 运行时环境，若未安装需从 Microsoft 安装 ASP.NET Core Runtime 8。
+- 已安装 .NET 8 桌面运行时（x64）或更高版本（.NET Desktop Runtime）。缺少时安装程序会提示并给出下载地址。
 - 关闭 OneNote（如果已打开）
-- 运行 OneFinderSetup.exe
+- 运行 `OneFinder-<版本>.msi`：选择界面语言和安装目录（默认 `D:\Program Files\OneFinder`，没有 D 盘时为 `%LocalAppData%\Programs\OneFinder`）。只为当前用户安装，不需要管理员权限。卸载时会删除 OneFinder 的设置、缓存和日志。
 - 运行 OneNote
+
+从旧版（`OneFinderSetup.exe`，为所有用户安装）升级时，请先在“设置 → 应用 → 已安装的应用”中卸载旧版 OneFinder，否则安装程序会提示并停止。
 
 ## 用户手册
 
@@ -49,11 +49,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 ├── nuget.config
 ├── OneFinder.sln
 ├── installer/
-│   ├── Package.wxs               # WiX MSI 定义
-│   └── Setup/                    # 引导程序项目
-│       ├── OneFinder.Setup.csproj
-│       ├── Program.cs            # 语言选择 → 启动 msiexec
-│       └── LanguageDialog.cs     # 语言选择对话框
+│   └── Package.wxs               # WiX MSI 定义（仅当前用户、向导中选语言和目录）
 ├── OneFinder/                    # 主程序 net8.0-windows x64
 │   ├── OneFinder.csproj
 │   ├── Program.cs
@@ -78,16 +74,17 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 .\build.ps1
 ```
 
-按顺序执行 4 步：
+按顺序执行 3 步：
 
 | 步骤 | 命令 | 产出 |
 |------|------|------|
 | 1 | MSBuild `OneFinder.AddIn\OneFinder.AddIn.csproj` | `OneFinder.AddIn.dll`（含嵌入式 Ribbon XML 资源） |
 | 2 | dotnet publish `OneFinder\OneFinder.csproj` | 发布到 `publish\`（含 `en-US\` 卫星程序集） |
-| 3 | wix build `installer\Package.wxs` | `installer\OneFinderSetup.msi` |
-| 4 | MSBuild `installer\Setup\OneFinder.Setup.csproj` | `OneFinderSetup.exe`（嵌入 MSI 的引导程序） |
+| 3 | wix build `installer\Package.wxs` | `installer\OneFinder-<版本>.msi` |
 
-最终产出：**`OneFinderSetup.exe`** — 用户下载运行的唯一文件。
+最终产出：**`installer\OneFinder-<版本>.msi`** — 用户下载运行的唯一文件。
+
+需要 WiX 7 及同版本的扩展：`wix extension add -g WixToolset.UI.wixext/7.0.0`、`wix extension add -g WixToolset.Netfx.wixext/7.0.0`、`wix extension add -g WixToolset.Util.wixext/7.0.0`。
 
 ### 构建注意事项
 
@@ -101,9 +98,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 | 使用 `dotnet build AddIn` 代替 MSBuild | 编译失败——COM 引用项目必须用 .NET Framework MSBuild |
 | 修改 .resx key 名称后只改一处 | `Loc.Get("Key")` 的 key 必须与 `Strings.resx` 和 `Strings.en-US.resx` 三处一致 |
 
-**修改版本号：** 版本号由仓库根目录的 `Directory.Build.props` 统一管理，所有 `.csproj` 项目自动继承。修改时只需编辑该文件中的 `<Version>`、`<FileVersion>`。但 WiX 安装包 `installer\Package.wxs` **不读 MSBuild 属性**，以下两处需手动同步：
-- 第 8 行：`Version="x.x.x"` — MSI 包版本
-- 第 158、164 行：`Version=x.x.x.x` — COM 注册表中的 AddIn 程序集版本
+**修改版本号：** 版本号由仓库根目录的 `Directory.Build.props` 统一管理，所有 `.csproj` 项目自动继承。修改时只需编辑该文件中的 `<Version>`、`<FileVersion>`。`build.ps1` 会把 `<Version>` 传给安装包作为 MSI 版本，并从编译出的 `OneFinder.AddIn.dll` 读取程序集版本写入 COM 注册，`Package.wxs` 不需要手动改。文件版本由 `build.ps1` 每次构建自动生成（`主.次.距 2000-01-01 的天数.当天秒数/2`），`<FileVersion>` 不起作用：Windows Installer 只覆盖版本更低的文件，同一文件版本的新构建装不进去。
 
 ## 开发者注意事项
 
@@ -118,9 +113,10 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 | 预览占位文本过滤 | `OneNoteService.cs` → `ExtractPagePreview()` 中的 `text.Equals("Def.", ...)` 判断 | 跳过无意义的占位段落（如仅含 `Def.`），可追加其他忽略词 |
 | 预览刷新限流间隔 | `MainForm.cs` → `_previewRefreshTimer` 的 `Interval = 200`（毫秒） | 渐进加载预览时列表重绘的最短间隔，避免闪烁 |
 | 搜索结果每页最多匹配数 | `OneNoteService.cs` → `snippets.Count >= 5` | 同一页面在搜索结果中最多显示多少条命中片段 |
-| 搜索结果行高 | `MainForm.cs` → `ItemHeight = 88` | 每条搜索结果的高度（像素），影响单页可见行数 |
+| 搜索结果行高 | `MainForm.cs` → `ItemHeight = (int)Math.Round(88 * DpiScale)` | 每条搜索结果在 100% 缩放下的高度（像素），按系统缩放比例换算 |
 | 窗口默认尺寸 | `MainForm.cs` → `Size = new Size(950, 990)` | 首次启动或无已保存尺寸时的窗口大小 |
-| 窗口尺寸持久化路径 | `MainForm.cs` → `WindowSizeStore.FilePath` | `%LocalAppData%\OneFinder\window.json` |
+| 窗口设置持久化路径 | `MainForm.cs` → `WindowSettingsStore.FilePath` | `%LocalAppData%\OneFinder\window.json`（尺寸、位置、置顶、仅当前笔记本） |
+| 页面文本缓存 | `PageTextCache.cs` → `FilePath` | `%LocalAppData%\OneFinder\pagecache.bin`（GZip，明文；加密分区不缓存） |
 
 ### i18n
 **新增i18n词条的步骤：**
@@ -131,9 +127,9 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 **语言本地化架构：**
 ```
-引导程序 (OneFinderSetup.exe)
-  └→ 语言选择对话框 → 写 HKCU\Software\OneFinder\Language
-      └→ msiexec 安装 MSI
+安装包 (OneFinder-<版本>.msi)
+  └→ 向导“界面语言”页 → 写 HKCU\Software\OneFinder\Language
+     （默认：上次的选择；否则按 Windows 区域，中文地区为 zh-CN，其他为 en-US）
           └→ OneFinder.exe 启动
               ├→ Loc.Initialize() 读 HKCU → 加载 Strings.xx.resx
               └→ MainForm/OneNoteService 用 Loc.Get() 获取字符串

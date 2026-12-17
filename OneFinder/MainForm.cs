@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -53,7 +54,7 @@ namespace OneFinder
         private ModernButton    _searchButton = null!;
         private Label           _pinButton    = null!;
         private CheckBox        _currentNotebookOnly = null!;
-        private ListBox         _resultList   = null!;
+        private SmoothListView  _resultList   = null!;
         private Label           _statusLabel  = null!;
         private ProgressBar     _progress     = null!;
 
@@ -65,20 +66,45 @@ namespace OneFinder
 
         // 预览加载刷新限流
         private readonly System.Windows.Forms.Timer _previewRefreshTimer = new() { Interval = 1000 };
-        private bool _previewDirty;
+        private readonly HashSet<int> _previewDirtyRows = new();
+
+        // 边输入边搜索：停止输入 300ms 后自动搜索
+        private readonly System.Windows.Forms.Timer _typeTimer = new() { Interval = 300 };
+        private string? _lastSearchKey;
+
+        // 后台预热页面文本缓存（只启动一次）
+        private int _warmupStarted;
+        private readonly CancellationTokenSource _warmupCts = new();
+
+        // 搜索结果实时追加：每 150ms 取出新结果追加到列表
+        private readonly System.Windows.Forms.Timer _searchFlushTimer = new() { Interval = 150 };
 
         public MainForm()
         {
             InitializeComponent();
             BuildModernUI();
 
-            // 恢复窗口置顶状态
-            var saved = WindowSizeStore.Load();
+            // 恢复置顶状态和"仅当前笔记本"选项
+            var saved = WindowSettingsStore.Load();
             if (saved != null)
             {
-                this.TopMost = saved.Value.TopMost;
+                this.TopMost = saved.TopMost;
                 UpdatePinButtonState();
+                _currentNotebookOnly.Checked = saved.CurrentNotebookOnly;
             }
+
+            _currentNotebookOnly.CheckedChanged += (s, e) =>
+            {
+                SaveWindowSettings();
+                _typeTimer.Stop();
+                StartSearch();
+            };
+
+            _typeTimer.Tick += (s, e) =>
+            {
+                _typeTimer.Stop();
+                if (CurrentSearchKey() != _lastSearchKey) StartSearch();
+            };
 
             this.Paint += MainForm_Paint;
 
@@ -88,26 +114,35 @@ namespace OneFinder
                 ListenForOneNoteShutdown();
             };
 
-            this.Shown += (s, e) => { ForceActivate(); LoadRecentPages(); };
+            this.Shown += (s, e) => { ForceActivate(); StartWhenOneNoteReady(); };
 
             // 预览加载刷新限流定时器
             _previewRefreshTimer.Tick += (s, e) =>
             {
-                if (_previewDirty)
+                // 只重绘预览有变化的行，而不是整个列表
+                foreach (int row in _previewDirtyRows)
                 {
-                    _previewDirty = false;
-                    _resultList.Invalidate();
+                    if (row < _resultList.ItemCount)
+                        _resultList.Invalidate(_resultList.GetItemRectangle(row));
                 }
+                _previewDirtyRows.Clear();
             };
             _previewRefreshTimer.Start();
+
+            _searchFlushTimer.Tick += SearchFlushTimer_Tick;
+            _searchFlushTimer.Start();
+
+            // 后台预加载磁盘上的页面文本缓存
+            PageTextCache.Shared.StartLoad();
 
             // 关闭时释放 STA 线程和 COM 连接
             this.FormClosed += (s, e) =>
             {
-                WindowSizeStore.Save(this.Width, this.Height, this.TopMost);
+                SaveWindowSettings();
                 _cts?.Cancel();
                 _shutdownCts.Cancel();
                 _scheduler.Dispose();
+                PageTextCache.Shared.SaveIfDirty();
             };
         }
 
@@ -165,6 +200,10 @@ namespace OneFinder
                         if (idx == 1) // ReleaseCOM: release COM then move to Phase 2
                         {
                             OneNoteService.Log("[MainForm] ReleaseCOM signal received, releasing COM...");
+                            // OneNote 即将退出：停掉后台预热和进行中的搜索/列表加载，
+                            // 避免它们在释放后重新建立 COM 连接拖住 OneNote
+                            _warmupCts.Cancel();
+                            try { BeginInvoke(() => _cts?.Cancel()); } catch (InvalidOperationException) { }
                             _ = _scheduler.ReleaseCom().ContinueWith(t =>
                                 OneNoteService.Log($"[MainForm] ReleaseCom task completed, faulted={t.IsFaulted}"));
                             break; // proceed to phase 2
@@ -268,12 +307,23 @@ namespace OneFinder
         private void BuildModernUI()
         {
             Text = Loc.Get("WindowTitle");
-            var saved = WindowSizeStore.Load();
-            Size = saved is (int w, int h, _) && w >= 700 && h >= 500
-                ? new Size(w, h)
+            var saved = WindowSettingsStore.Load();
+            Size = saved != null && saved.Width >= 700 && saved.Height >= 500
+                ? new Size(saved.Width, saved.Height)
                 : new Size(950, 990);
             MinimumSize = new Size(700, 500);
             StartPosition = FormStartPosition.CenterScreen;
+
+            // 恢复上次的窗口位置（仅当仍在某个屏幕可见范围内）
+            if (saved?.X is int x && saved.Y is int y)
+            {
+                var titleBar = new Rectangle(x, y, Size.Width, 40);
+                if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(titleBar)))
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Location = new Point(x, y);
+                }
+            }
             BackColor = ModernColors.Background;
             Font = new Font(Loc.GetFontPrimary(), 9.5f);
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -323,7 +373,7 @@ namespace OneFinder
             {
                 this.TopMost = !this.TopMost;
                 UpdatePinButtonState();
-                WindowSizeStore.Save(this.Width, this.Height, this.TopMost);
+                SaveWindowSettings();
             };
             _pinButton.MouseEnter += (s, e) =>
             {
@@ -367,7 +417,24 @@ namespace OneFinder
             };
             _searchBox.KeyDown += (s, e) =>
             {
-                if (e.KeyCode == Keys.Enter) StartSearch();
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true; // 避免系统提示音
+                    _typeTimer.Stop();
+                    StartSearch();
+                }
+                else if (e.KeyCode == Keys.Down && _resultList.ItemCount > 0)
+                {
+                    // ↓ 进入结果列表
+                    e.Handled = e.SuppressKeyPress = true;
+                    _resultList.Focus();
+                    if (_resultList.SelectedIndex < 0) _resultList.SelectedIndex = 0;
+                }
+            };
+            _searchBox.TextChanged += (s, e) =>
+            {
+                _typeTimer.Stop();
+                _typeTimer.Start();
             };
             _searchBox.GotFocus += (s, e) => searchContainer.SetFocused(true);
             _searchBox.LostFocus += (s, e) => searchContainer.SetFocused(false);
@@ -428,21 +495,49 @@ namespace OneFinder
                 Margin = new Padding(0, 16, 0, 0),
             };
 
-            _resultList = new ListBox
+            _resultList = new SmoothListView
             {
                 Dock = DockStyle.Fill,
-                IntegralHeight = false,
-                ItemHeight = 88,
+                ItemHeight = (int)Math.Round(88 * DpiScale),
                 Font = new Font(Loc.GetFontPrimary(), 9.5f),
-                DrawMode = DrawMode.OwnerDrawFixed,
-                BorderStyle = BorderStyle.None,
                 BackColor = ModernColors.CardBackground,
             };
             _resultList.DrawItem += ResultList_DrawItem;
             _resultList.DoubleClick += ResultList_DoubleClick;
             _resultList.KeyDown += (s, e) =>
             {
-                if (e.KeyCode == Keys.Enter) NavigateToSelected();
+                if (e.KeyCode == Keys.Enter)
+                {
+                    // Enter：跳转后焦点留在 OneFinder，可继续 ↓ 浏览；Ctrl+Enter：切到 OneNote
+                    e.Handled = e.SuppressKeyPress = true;
+                    NavigateToSelected(keepFocus: !e.Control);
+                }
+                else if (e.KeyCode == Keys.Up && _resultList.SelectedIndex <= 0)
+                {
+                    // 第一行再按 ↑ 回到搜索框
+                    e.Handled = true;
+                    FocusSearchBox(selectAll: true);
+                }
+                else if (e.KeyCode == Keys.Back)
+                {
+                    e.Handled = e.SuppressKeyPress = true;
+                    FocusSearchBox(selectAll: false);
+                    if (_searchBox.TextLength > 0)
+                    {
+                        _searchBox.Text = _searchBox.Text[..^1];
+                        _searchBox.SelectionStart = _searchBox.TextLength;
+                    }
+                }
+            };
+            _resultList.KeyPress += (s, e) =>
+            {
+                // 在列表里直接打字：回到搜索框接着输入
+                if (!char.IsControl(e.KeyChar))
+                {
+                    e.Handled = true;
+                    FocusSearchBox(selectAll: false);
+                    _searchBox.SelectedText = e.KeyChar.ToString();
+                }
             };
 
             resultsCard.Controls.Add(_resultList);
@@ -499,9 +594,28 @@ namespace OneFinder
         }
 
         // Search Logic
+
+        /// <summary>
+        /// 一次搜索的状态：STA 线程把命中结果放进队列，界面定时器批量取出追加到列表
+        /// </summary>
+        private sealed class SearchSession
+        {
+            public required int Version { get; init; }
+            public required string Query { get; init; }
+            public ConcurrentQueue<PageResult> Pending { get; } = new();
+            public SearchStats Stats { get; } = new();
+            public int Scanned;
+            public int Total = -1;
+            public int PagesShown;
+            public int MatchesShown;
+        }
+
+        private SearchSession? _activeSearch;
+
         private void StartSearch()
         {
             string query = _searchBox.Text.Trim();
+            _lastSearchKey = CurrentSearchKey();
             if (string.IsNullOrEmpty(query))
             {
                 LoadRecentPages();
@@ -515,7 +629,10 @@ namespace OneFinder
             int searchVersion = Interlocked.Increment(ref _searchVersion);
             bool currentNotebookOnly = _currentNotebookOnly.Checked;
 
-            _resultList.Items.Clear();
+            var session = new SearchSession { Version = searchVersion, Query = query };
+            _activeSearch = session;
+
+            _resultList.Reset();
             _currentResults.Clear();
             _progress.Visible = true;
             SetStatus(Loc.Get("StatusSearching"));
@@ -524,21 +641,29 @@ namespace OneFinder
             {
                 try
                 {
-                    var results = await _scheduler.Run(svc => svc.Search(query,
+                    await _scheduler.Run(svc => svc.Search(query,
                         currentNotebookOnly: currentNotebookOnly,
-                        fastSearch: true,
-                        progress: msg =>
+                        onResult: r => session.Pending.Enqueue(r),
+                        onProgress: (scanned, total) =>
+                        {
+                            Volatile.Write(ref session.Total, total);
+                            Volatile.Write(ref session.Scanned, scanned);
+                        },
+                        yieldPoint: _scheduler.PumpUrgent,
+                        stats: session.Stats,
+                        onMessage: msg =>
                         {
                             if (!token.IsCancellationRequested)
                                 BeginInvoke(() => SetStatus(msg));
-                        }, token));
+                        },
+                        cancellationToken: token));
 
                     if (token.IsCancellationRequested || searchVersion != _searchVersion) return;
 
                     BeginInvoke(() =>
                     {
                         if (token.IsCancellationRequested || searchVersion != _searchVersion) return;
-                        ShowResults(results, query);
+                        FinishSearch(session);
                     });
                 }
                 catch (OperationCanceledException)
@@ -548,6 +673,8 @@ namespace OneFinder
                     BeginInvoke(() =>
                     {
                         if (searchVersion != _searchVersion) return;
+                        FlushSearchResults(session);
+                        _activeSearch = null;
                         SetStatus(Loc.Get("StatusSearchCancelled"));
                         _progress.Visible = false;
                     });
@@ -558,6 +685,8 @@ namespace OneFinder
                         BeginInvoke(() =>
                         {
                             if (searchVersion != _searchVersion) return;
+                            FlushSearchResults(session);
+                            _activeSearch = null;
                             string msg = ex is System.Runtime.InteropServices.COMException || ex is InvalidOperationException
                                 ? Loc.Get("ErrorCannotConnect")
                                 : Loc.Fmt("ErrorFormat", ex.Message);
@@ -565,7 +694,64 @@ namespace OneFinder
                             _progress.Visible = false;
                         });
                 }
+                finally
+                {
+                    // 本次搜索读到的新页面文本写入磁盘缓存（取消的搜索也保存已读部分）
+                    _ = PageTextCache.Shared.SaveIfDirtyAsync();
+                }
             }, token);
+        }
+
+        /// <summary>
+        /// 定时器回调：把队列中的新结果追加到列表，并刷新扫描进度
+        /// </summary>
+        private void SearchFlushTimer_Tick(object? sender, EventArgs e)
+        {
+            var session = _activeSearch;
+            if (session == null || session.Version != _searchVersion) return;
+
+            FlushSearchResults(session);
+
+            int total = Volatile.Read(ref session.Total);
+            if (total >= 0)
+            {
+                SetStatus(Loc.Fmt("StatusSearchProgress",
+                    Volatile.Read(ref session.Scanned), total,
+                    session.PagesShown, session.MatchesShown));
+            }
+        }
+
+        private void FlushSearchResults(SearchSession session)
+        {
+            if (session.Pending.IsEmpty) return;
+
+            // 不用 BeginUpdate/EndUpdate：EndUpdate 会重绘整个列表。
+            // 逐条追加时，可见区域外的新行只更新滚动条，已显示的行不重绘。
+            while (session.Pending.TryDequeue(out var pageResult))
+            {
+                session.MatchesShown += AppendPageResult(pageResult);
+                session.PagesShown++;
+            }
+        }
+
+        private void FinishSearch(SearchSession session)
+        {
+            FlushSearchResults(session);
+            _activeSearch = null;
+
+            string status = session.PagesShown == 0
+                ? Loc.Fmt("StatusNoResultsForQuery", session.Query)
+                : Loc.Fmt("StatusResultsFound", session.PagesShown, session.MatchesShown);
+
+            // 告诉用户哪些内容没有搜到
+            if (session.Stats.LockedSections > 0)
+                status += Loc.Fmt("StatusSkippedLocked", session.Stats.LockedSections);
+            if (session.Stats.FailedPages > 0)
+                status += Loc.Fmt("StatusSkippedFailed", session.Stats.FailedPages);
+
+            SetStatus(status);
+
+            _progress.Visible = false;
         }
 
         private void LoadRecentPages()
@@ -577,7 +763,7 @@ namespace OneFinder
             int version = Interlocked.Increment(ref _searchVersion);
             bool currentNotebookOnly = _currentNotebookOnly.Checked;
 
-            _resultList.Items.Clear();
+            _resultList.Reset();
             _currentResults.Clear();
             _progress.Visible = true;
             SetStatus(Loc.Get("StatusLoadingRecent"));
@@ -672,7 +858,7 @@ namespace OneFinder
                 if (_currentResults[i].PageId == pageId)
                 {
                     _currentResults[i].Snippet = preview;
-                    _previewDirty = true;
+                    _previewDirtyRows.Add(i);
                     return;
                 }
             }
@@ -681,7 +867,7 @@ namespace OneFinder
         private void ShowRecentResults(List<PageResult> results)
         {
             _currentResults.Clear();
-            _resultList.Items.Clear();
+            _resultList.Reset();
 
             foreach (var pageResult in results)
             {
@@ -699,8 +885,9 @@ namespace OneFinder
                 };
 
                 _currentResults.Add(matchResult);
-                _resultList.Items.Add(matchResult);
             }
+
+            _resultList.ItemCount = _currentResults.Count;
 
             SetStatus(results.Count == 0
                 ? Loc.Get("StatusNoPagesFound")
@@ -709,202 +896,186 @@ namespace OneFinder
             _progress.Visible = false;
         }
 
-        private void ShowResults(List<PageResult> results, string query)
+        /// <summary>
+        /// 把一个命中页面的各处匹配追加到列表末尾，返回追加的匹配数
+        /// </summary>
+        private int AppendPageResult(PageResult pageResult)
         {
-            _currentResults.Clear();
-            _resultList.Items.Clear();
-
-            int totalMatches = 0;
-            foreach (var pageResult in results)
+            int matchCount = pageResult.Snippets.Count;
+            for (int i = 0; i < matchCount; i++)
             {
-                int matchCount = pageResult.Snippets.Count;
-                for (int i = 0; i < matchCount; i++)
+                var matchResult = new MatchResult
                 {
-                    var matchResult = new MatchResult
-                    {
-                        NotebookName = pageResult.NotebookName,
-                        SectionName = pageResult.SectionName,
-                        PageName = pageResult.PageName,
-                        PageId = pageResult.PageId,
-                        Snippet = pageResult.Snippets[i],
-                        ObjectId = i < pageResult.HitObjectIds.Count
-                            ? pageResult.HitObjectIds[i]
-                            : null,
-                        MatchIndex = i + 1,
-                        TotalMatches = matchCount,
-                        LastModifiedTime = pageResult.LastModifiedTime,
-                    };
+                    NotebookName = pageResult.NotebookName,
+                    SectionName = pageResult.SectionName,
+                    PageName = pageResult.PageName,
+                    PageId = pageResult.PageId,
+                    Snippet = pageResult.Snippets[i].Text,
+                    HighlightStart = pageResult.Snippets[i].HighlightStart,
+                    HighlightLength = pageResult.Snippets[i].HighlightLength,
+                    ObjectId = i < pageResult.HitObjectIds.Count
+                        ? pageResult.HitObjectIds[i]
+                        : null,
+                    MatchIndex = i + 1,
+                    TotalMatches = matchCount,
+                    LastModifiedTime = pageResult.LastModifiedTime,
+                };
 
-                    _currentResults.Add(matchResult);
-                    _resultList.Items.Add(matchResult);
-                    totalMatches++;
-                }
+                _currentResults.Add(matchResult);
             }
 
-            SetStatus(results.Count == 0
-                ? Loc.Fmt("StatusNoResultsForQuery", query)
-                : Loc.Fmt("StatusResultsFound", results.Count, totalMatches));
-
-            _progress.Visible = false;
+            _resultList.ItemCount = _currentResults.Count;
+            return matchCount;
         }
 
         // Custom Drawing
+
+        // 绘制用的字体和画刷只创建一次（原先每画一行新建 5 个 Font 且不释放）
+        private static readonly Color AltRowBg = Color.FromArgb(252, 252, 252);
+        private readonly Font _pageNameFont = new(Loc.GetFontPrimary(), 10.5f, FontStyle.Bold);
+        private readonly Font _pathFont = new(Loc.GetFontPrimary(), 9f, FontStyle.Regular);
+        private readonly Font _snippetFont = new(Loc.Get("FontConsole"), 9.5f, FontStyle.Regular);
+        private readonly Font _matchInfoFont = new(Loc.GetFontPrimary(), 8.5f, FontStyle.Bold);
+        private readonly Font _iconFont = new(Loc.Get("FontEmoji"), 12f);
+        private readonly Font _placeholderFont = new(Loc.GetFontPrimary(), 9f, FontStyle.Italic);
+        private readonly SolidBrush _selectionBgBrush = new(ModernColors.SelectionBg);
+        private readonly SolidBrush _cardBgBrush = new(ModernColors.CardBackground);
+        private readonly SolidBrush _altRowBgBrush = new(AltRowBg);
+        private readonly SolidBrush _accentBrush = new(ModernColors.Primary);
+        private readonly SolidBrush _pageNameBrush = new(ModernColors.TextPrimary);
+        private readonly SolidBrush _hintBrush = new(ModernColors.TextHint);
+        private readonly SolidBrush _snippetBrush = new(ModernColors.TextSecondary);
+        private readonly SolidBrush _highlightBrush = new(ModernColors.Highlight);
+        private readonly SolidBrush _highlightBgBrush = new(ModernColors.HighlightBg);
+        private readonly Pen _separatorPen = new(ModernColors.Divider);
+
+        /// <summary>
+        /// 行高和间距的换算系数。界面的像素值是在 175% 缩放（168 DPI）下调好的，
+        /// 所以以 168 DPI 为基准：175% 时为 1.0，其他缩放比例按比例换算。字体按磅值自动缩放。
+        /// </summary>
+        private const float DesignDpi = 168f;
+        private float DpiScale => DeviceDpi / DesignDpi;
+        private float S(float px) => px * DpiScale;
+
         private void ResultList_DrawItem(object? sender, DrawItemEventArgs e)
         {
             if (e.Index < 0 || e.Index >= _currentResults.Count) return;
 
+            var g = e.Graphics; // SmoothListView 已整体双缓冲
+
             var match = _currentResults[e.Index];
             bool isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
 
-            Color bgColor = isSelected
-                ? ModernColors.SelectionBg
-                : (e.Index % 2 == 0 ? ModernColors.CardBackground : Color.FromArgb(252, 252, 252));
-
-            using (var bgBrush = new SolidBrush(bgColor))
-            {
-                e.Graphics.FillRectangle(bgBrush, e.Bounds);
-            }
+            g.FillRectangle(isSelected ? _selectionBgBrush
+                : (e.Index % 2 == 0 ? _cardBgBrush : _altRowBgBrush), e.Bounds);
 
             if (isSelected)
             {
-                using (var accentBrush = new SolidBrush(ModernColors.Primary))
-                {
-                    e.Graphics.FillRectangle(accentBrush,
-                        new Rectangle(e.Bounds.Left, e.Bounds.Top, 5, e.Bounds.Height));
-                }
+                g.FillRectangle(_accentBrush,
+                    new Rectangle(e.Bounds.Left, e.Bounds.Top, (int)Math.Round(S(5)), e.Bounds.Height));
             }
 
-            using var pageNameBrush = new SolidBrush(ModernColors.TextPrimary);
-            using var pathBrush = new SolidBrush(ModernColors.TextHint);
-            using var snippetBrush = new SolidBrush(ModernColors.TextSecondary);
-            using var highlightBrush = new SolidBrush(ModernColors.Highlight);
-            using var matchInfoBrush = new SolidBrush(ModernColors.Primary);
-            using var iconBrush = new SolidBrush(ModernColors.TextHint);
+            float leftMargin = e.Bounds.Left + S(isSelected ? 16 : 12);
+            float topMargin = e.Bounds.Top + S(14);
 
-            var pageNameFont = new Font(Loc.GetFontPrimary(), 10.5f, FontStyle.Bold);
-            var pathFont = new Font(Loc.GetFontPrimary(), 9f, FontStyle.Regular);
-            var snippetFont = new Font(Loc.Get("FontConsole"), 9.5f, FontStyle.Regular);
-            var matchInfoFont = new Font(Loc.GetFontPrimary(), 8.5f, FontStyle.Bold);
-            var iconFont = new Font(Loc.Get("FontEmoji"), 12f);
+            g.DrawString(Loc.Get("PageIcon"), _iconFont, _hintBrush,
+                new PointF(leftMargin, topMargin - S(1)));
 
-            float leftMargin = e.Bounds.Left + (isSelected ? 16 : 12);
-            float topMargin = e.Bounds.Top + 14;
-
-            e.Graphics.DrawString(Loc.Get("PageIcon"), iconFont, iconBrush,
-                new PointF(leftMargin, topMargin - 1));
-
-            float contentX = leftMargin + 44;
-            e.Graphics.DrawString(match.PageName, pageNameFont, pageNameBrush,
+            float contentX = leftMargin + S(44);
+            g.DrawString(match.PageName, _pageNameFont, _pageNameBrush,
                 new PointF(contentX, topMargin));
 
-            var pageNameSize = e.Graphics.MeasureString(match.PageName, pageNameFont);
+            var pageNameSize = g.MeasureString(match.PageName, _pageNameFont);
 
             string matchInfo = match.GetSecondaryInfo();
-            float matchInfoX = contentX + pageNameSize.Width + 8;
+            float matchInfoX = contentX + pageNameSize.Width + S(8);
             if (!string.IsNullOrEmpty(matchInfo))
             {
-                e.Graphics.DrawString(matchInfo, matchInfoFont, matchInfoBrush,
-                    new PointF(matchInfoX, topMargin + 2));
-                matchInfoX += e.Graphics.MeasureString(matchInfo, matchInfoFont).Width + 8;
+                g.DrawString(matchInfo, _matchInfoFont, _accentBrush,
+                    new PointF(matchInfoX, topMargin + S(2)));
+                matchInfoX += g.MeasureString(matchInfo, _matchInfoFont).Width + S(8);
             }
 
             string path = $"{match.NotebookName} ▸ {match.SectionName}";
 
             // 路径始终在行 1 末尾
-            e.Graphics.DrawString(path, pathFont, pathBrush,
-                new PointF(matchInfoX, topMargin + 3));
+            g.DrawString(path, _pathFont, _hintBrush,
+                new PointF(matchInfoX, topMargin + S(3)));
 
-            float snippetY = topMargin + 38;
+            float snippetY = topMargin + S(38);
             float snippetX = contentX;
 
             if (!string.IsNullOrEmpty(match.Snippet))
             {
                 // 有片段内容：搜索匹配（高亮）或最近页面的预览文本
-                DrawHighlightedSnippet(e.Graphics, match.Snippet, snippetFont,
-                    snippetBrush, highlightBrush, snippetX, snippetY, e.Bounds.Width - (int)snippetX - 12);
+                DrawHighlightedSnippet(g, match.Snippet, match.HighlightStart, match.HighlightLength,
+                    _snippetFont, _snippetBrush, _highlightBrush, snippetX, snippetY, e.Bounds.Width - (int)snippetX - (int)S(12));
             }
             else if (match.LastModifiedTime != DateTime.MinValue)
             {
                 // 最近页面预览尚未加载
-                string placeholder = Loc.Get("LoadingPreview");
-                using var placeholderBrush = new SolidBrush(ModernColors.TextHint);
-                var placeholderFont = new Font(Loc.GetFontPrimary(), 9f, FontStyle.Italic);
-                e.Graphics.DrawString(placeholder, placeholderFont, placeholderBrush,
+                g.DrawString(Loc.Get("LoadingPreview"), _placeholderFont, _hintBrush,
                     new PointF(snippetX, snippetY));
             }
 
             if (!isSelected)
             {
-                using var separatorPen = new Pen(ModernColors.Divider);
-                e.Graphics.DrawLine(separatorPen,
-                    e.Bounds.Left + 12, e.Bounds.Bottom - 1,
-                    e.Bounds.Right - 12, e.Bounds.Bottom - 1);
+                g.DrawLine(_separatorPen,
+                    e.Bounds.Left + S(12), e.Bounds.Bottom - 1,
+                    e.Bounds.Right - S(12), e.Bounds.Bottom - 1);
             }
         }
 
-        private void DrawHighlightedSnippet(Graphics g, string snippet, Font font,
-            Brush normalBrush, Brush highlightBrush, float x, float y, int maxWidth)
+        private void DrawHighlightedSnippet(Graphics g, string text, int highlightStart, int highlightLength,
+            Font font, Brush normalBrush, Brush highlightBrush, float x, float y, int maxWidth)
         {
             float currentX = x;
-            int currentIndex = 0;
 
-            while (currentIndex < snippet.Length)
+            if (highlightStart >= 0 && highlightLength > 0 && highlightStart + highlightLength <= text.Length)
             {
-                int startBracket = snippet.IndexOf('[', currentIndex);
-                if (startBracket == -1)
+                string before = text.Substring(0, highlightStart);
+                if (before.Length > 0)
                 {
-                    string remaining = snippet.Substring(currentIndex);
-
-                    if (g.MeasureString(remaining, font).Width + currentX - x > maxWidth)
-                    {
-                        while (remaining.Length > 0 &&
-                               g.MeasureString(remaining + "...", font).Width + currentX - x > maxWidth)
-                        {
-                            remaining = remaining.Substring(0, remaining.Length - 1);
-                        }
-                        remaining += "...";
-                    }
-
-                    g.DrawString(remaining, font, normalBrush, new PointF(currentX, y));
-                    break;
-                }
-
-                if (startBracket > currentIndex)
-                {
-                    string before = snippet.Substring(currentIndex, startBracket - currentIndex);
                     g.DrawString(before, font, normalBrush, new PointF(currentX, y));
                     currentX += g.MeasureString(before, font).Width;
                 }
 
-                int endBracket = snippet.IndexOf(']', startBracket);
-                if (endBracket == -1) break;
-
-                string highlighted = snippet.Substring(startBracket + 1, endBracket - startBracket - 1);
-
+                string highlighted = text.Substring(highlightStart, highlightLength);
                 var highlightSize = g.MeasureString(highlighted, font);
-                using (var highlightBg = new SolidBrush(ModernColors.HighlightBg))
-                {
-                    g.FillRectangle(highlightBg, currentX - 2, y, highlightSize.Width + 4, highlightSize.Height);
-                }
-
+                g.FillRectangle(_highlightBgBrush, currentX - S(2), y, highlightSize.Width + S(4), highlightSize.Height);
                 g.DrawString(highlighted, font, highlightBrush, new PointF(currentX, y));
                 currentX += highlightSize.Width;
 
-                currentIndex = endBracket + 1;
+                text = text.Substring(highlightStart + highlightLength);
             }
+
+            // 剩余文字超出宽度时截断加省略号
+            string remaining = text;
+            if (remaining.Length > 0 && g.MeasureString(remaining, font).Width + currentX - x > maxWidth)
+            {
+                while (remaining.Length > 0 &&
+                       g.MeasureString(remaining + "...", font).Width + currentX - x > maxWidth)
+                {
+                    remaining = remaining.Substring(0, remaining.Length - 1);
+                }
+                remaining += "...";
+            }
+
+            if (remaining.Length > 0)
+                g.DrawString(remaining, font, normalBrush, new PointF(currentX, y));
         }
 
         // Navigation
         private void ResultList_DoubleClick(object? sender, EventArgs e) =>
-            NavigateToSelected();
+            NavigateToSelected(keepFocus: false);
 
-        private void NavigateToSelected()
+        private void NavigateToSelected(bool keepFocus)
         {
             int idx = _resultList.SelectedIndex;
             if (idx < 0 || idx >= _currentResults.Count) return;
 
             var match = _currentResults[idx];
-            _ = _scheduler.Run(svc => svc.NavigateToPage(match.PageId, match.ObjectId))
+            _ = _scheduler.RunUrgent(svc => svc.NavigateToPage(match.PageId, match.ObjectId))
                 .ContinueWith(t =>
                 {
                     if (t.IsFaulted)
@@ -916,10 +1087,168 @@ namespace OneFinder
                         BeginInvoke(() => MessageBox.Show(msg, "OneFinder",
                             MessageBoxButtons.OK, MessageBoxIcon.Warning));
                     }
+                    else if (keepFocus)
+                    {
+                        // OneNote 跳转后会抢走焦点；稍等片刻再把焦点拉回列表，便于继续浏览
+                        Task.Delay(150).ContinueWith(_ => BeginInvoke(() =>
+                        {
+                            ForceActivate();
+                            _resultList.Focus();
+                        }), TaskScheduler.Default);
+                    }
                 }, TaskScheduler.Default);
         }
 
-        private void SetStatus(string text) => _statusLabel.Text = text;
+        /// <summary>搜索条件（关键词 + 范围），用于判断边输入边搜索时条件是否变化</summary>
+        private string CurrentSearchKey() =>
+            $"{_searchBox.Text.Trim()}\u0001{_currentNotebookOnly.Checked}";
+
+        private void FocusSearchBox(bool selectAll)
+        {
+            _searchBox.Focus();
+            if (selectAll)
+            {
+                _searchBox.SelectAll();
+            }
+            else
+            {
+                _searchBox.SelectionStart = _searchBox.TextLength;
+                _searchBox.SelectionLength = 0;
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                HandleEscape();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.F))
+            {
+                FocusSearchBox(selectAll: true);
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>
+        /// Esc：搜索中 → 取消搜索；搜索框有内容 → 清空；否则关闭窗口
+        /// </summary>
+        private void HandleEscape()
+        {
+            if (_activeSearch != null)
+            {
+                _typeTimer.Stop();
+                _cts?.Cancel();
+                return;
+            }
+
+            if (_searchBox.TextLength > 0)
+            {
+                _searchBox.Clear();
+                _typeTimer.Stop();
+                FocusSearchBox(selectAll: false);
+                StartSearch(); // 空关键词：显示最近修改的页面
+                return;
+            }
+
+            Close();
+        }
+
+        private void SaveWindowSettings()
+        {
+            var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            WindowSettingsStore.Save(new WindowSettings(
+                bounds.Width, bounds.Height, TopMost, bounds.X, bounds.Y,
+                _currentNotebookOnly.Checked));
+        }
+
+        /// <summary>
+        /// 启动时：OneNote 未运行则以正常方式启动它并等待就绪，再加载列表和预热缓存。
+        /// 不让 COM 在后台拉起无界面的 OneNote（那会导致用户之后无法正常打开 OneNote）。
+        /// </summary>
+        private async void StartWhenOneNoteReady()
+        {
+            if (!OneNoteLauncher.IsRunning())
+            {
+                SetStatus(Loc.Get("StatusStartingOneNote"));
+                _progress.Visible = true;
+
+                bool ready;
+                try
+                {
+                    ready = await OneNoteLauncher.StartAndWaitAsync(_shutdownCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return; // 窗口已关闭
+                }
+
+                _progress.Visible = false;
+                if (!ready)
+                {
+                    SetStatus(Loc.Get("ErrorOneNoteStartFailed"));
+                    return;
+                }
+
+                // 等待期间 OneFinder 可能被 OneNote 盖住，拉回前台
+                ForceActivate();
+            }
+
+            // 等待期间用户可能已经输入了关键词：有关键词就搜索，否则显示最近修改的页面
+            _typeTimer.Stop();
+            StartSearch();
+            StartCacheWarmup();
+        }
+
+        /// <summary>
+        /// 后台把所有页面文本读进缓存，让之后的搜索（包括第一次）不必逐页读取。
+        /// 分段执行（每段约 100ms），搜索和跳转可以插在段与段之间。
+        /// </summary>
+        private void StartCacheWarmup()
+        {
+            if (Interlocked.Exchange(ref _warmupStarted, 1) == 1) return;
+            var token = CancellationTokenSource.CreateLinkedTokenSource(
+                _shutdownCts.Token, _warmupCts.Token).Token;
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(1500, token); // 先让"最近修改"列表加载
+                    var pages = await _scheduler.Run(svc => svc.GetAllPages());
+                    OneNoteService.Log($"[Warmup] start, {pages.Count} pages");
+
+                    int next = 0;
+                    while (next < pages.Count)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int start = next;
+                        next = await _scheduler.Run(svc =>
+                            svc.WarmCache(pages, start, 100, _scheduler.PumpUrgent, token));
+                        await Task.Delay(20, token);
+                    }
+
+                    await _scheduler.Run(svc => svc.PruneCache(pages));
+                    await PageTextCache.Shared.SaveIfDirtyAsync();
+                    OneNoteService.Log("[Warmup] done");
+                }
+                catch (Exception ex)
+                {
+                    OneNoteService.Log($"[Warmup] stopped: {ex.Message}");
+                }
+            });
+        }
+
+        private void SetStatus(string text)
+        {
+            if (_statusLabel.Text != text) _statusLabel.Text = text;
+        }
+
+        // 置顶按钮的两种字体只创建一次（原先每次切换都新建 Font 且不释放）
+        private readonly Font _pinFontOn = new("Segoe UI Emoji", 13f, FontStyle.Bold);
+        private readonly Font _pinFontOff = new("Segoe UI Emoji", 12f, FontStyle.Regular);
 
         private void UpdatePinButtonState()
         {
@@ -928,13 +1257,316 @@ namespace OneFinder
             if (this.TopMost)
             {
                 _pinButton.ForeColor = ModernColors.Primary;
-                _pinButton.Font = new Font("Segoe UI Emoji", 13f, FontStyle.Bold);
+                _pinButton.Font = _pinFontOn;
             }
             else
             {
                 _pinButton.ForeColor = ModernColors.TextSecondary;
-                _pinButton.Font = new Font("Segoe UI Emoji", 12f, FontStyle.Regular);
+                _pinButton.Font = _pinFontOff;
             }
+        }
+    }
+
+    /// <summary>
+    /// 结果列表：全部自绘、整体双缓冲、按像素平滑滚动。
+    /// 行内容仍由 DrawItem 事件绘制；数据由调用方保存，本控件只记录条数、选中项和滚动位置。
+    /// </summary>
+    public class SmoothListView : Control
+    {
+        private const float WheelNotchRows = 1.5f;   // 滚轮一格滚动的行数
+        private const double AnimationMs = 150;       // 滚轮缓动时长
+
+        private readonly VScrollBar _scrollBar;
+        private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 15 };
+        private readonly System.Diagnostics.Stopwatch _animClock = new();
+
+        private int _itemCount;
+        private int _selectedIndex = -1;
+        private int _itemHeight = 88;
+        private float _offset;        // 当前滚动位置（像素）
+        private float _animFrom;
+        private float _targetOffset;  // 动画目标位置
+
+        public event DrawItemEventHandler? DrawItem;
+
+        public SmoothListView()
+        {
+            SetStyle(ControlStyles.UserPaint
+                | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.ResizeRedraw
+                | ControlStyles.Selectable
+                | ControlStyles.StandardClick
+                | ControlStyles.StandardDoubleClick, true);
+            TabStop = true;
+
+            _scrollBar = new VScrollBar { Dock = DockStyle.Right, Visible = false, Minimum = 0 };
+            _scrollBar.Scroll += (s, e) =>
+            {
+                // 拖动滚动条：立即跟随
+                StopAnimation();
+                SetOffset(e.NewValue);
+            };
+            Controls.Add(_scrollBar);
+
+            _animTimer.Tick += AnimTimer_Tick;
+        }
+
+        public int ItemHeight
+        {
+            get => _itemHeight;
+            set { _itemHeight = Math.Max(1, value); UpdateScrollBar(); Invalidate(); }
+        }
+
+        /// <summary>条数。追加结果时直接设为新的条数，滚动位置和选中项保持不变。</summary>
+        public int ItemCount
+        {
+            get => _itemCount;
+            set
+            {
+                value = Math.Max(0, value);
+                if (value == _itemCount) return;
+                _itemCount = value;
+                if (_selectedIndex >= value) _selectedIndex = -1;
+                UpdateScrollBar();
+                _targetOffset = Clamp(_targetOffset);
+                SetOffset(_offset);
+                Invalidate();
+            }
+        }
+
+        public int SelectedIndex
+        {
+            get => _selectedIndex;
+            set
+            {
+                if (value < -1 || value >= _itemCount) value = -1;
+                if (value == _selectedIndex) return;
+                InvalidateRow(_selectedIndex);
+                _selectedIndex = value;
+                InvalidateRow(_selectedIndex);
+                EnsureVisible(_selectedIndex);
+            }
+        }
+
+        /// <summary>清空列表并回到顶部</summary>
+        public void Reset()
+        {
+            StopAnimation();
+            _itemCount = 0;
+            _selectedIndex = -1;
+            _offset = _targetOffset = 0;
+            UpdateScrollBar();
+            Invalidate();
+        }
+
+        public Rectangle GetItemRectangle(int index) =>
+            new(0, index * _itemHeight - (int)Math.Round(_offset), ContentWidth, _itemHeight);
+
+        public int IndexFromPoint(Point p)
+        {
+            if (p.X >= ContentWidth) return -1;
+            int index = (int)((p.Y + Math.Round(_offset)) / _itemHeight);
+            return index >= 0 && index < _itemCount ? index : -1;
+        }
+
+        private int ContentWidth => ClientSize.Width - (_scrollBar.Visible ? _scrollBar.Width : 0);
+        private float MaxOffset => Math.Max(0, (float)_itemCount * _itemHeight - ClientSize.Height);
+        private float Clamp(float offset) => Math.Clamp(offset, 0, MaxOffset);
+
+        private void InvalidateRow(int index)
+        {
+            if (index >= 0 && index < _itemCount) Invalidate(GetItemRectangle(index));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            using (var bg = new SolidBrush(BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+
+            if (_itemCount == 0 || DrawItem == null) return;
+
+            int offset = (int)Math.Round(_offset);
+            int first = Math.Max(0, offset / _itemHeight);
+            int width = ContentWidth;
+
+            for (int i = first; i < _itemCount; i++)
+            {
+                int y = i * _itemHeight - offset;
+                if (y >= ClientSize.Height) break;
+
+                var bounds = new Rectangle(0, y, width, _itemHeight);
+                if (!bounds.IntersectsWith(e.ClipRectangle)) continue;
+
+                var state = i == _selectedIndex
+                    ? DrawItemState.Selected | (Focused ? DrawItemState.Focus : DrawItemState.None)
+                    : DrawItemState.None;
+                DrawItem(this, new DrawItemEventArgs(g, Font, bounds, i, state));
+            }
+        }
+
+        // ---- 滚动 ----
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (e is HandledMouseEventArgs h) h.Handled = true;
+            if (MaxOffset <= 0) return;
+
+            float pixels = -e.Delta / 120f * _itemHeight * WheelNotchRows;
+
+            if (e.Delta % 120 != 0)
+            {
+                // 触控板等高精度输入：按实际位移立即跟随
+                StopAnimation();
+                _targetOffset = Clamp(_offset + pixels);
+                SetOffset(_targetOffset);
+            }
+            else
+            {
+                // 鼠标滚轮：在当前目标上累加，缓动到位
+                ScrollToAnimated(_targetOffset + pixels);
+            }
+
+            base.OnMouseWheel(e);
+        }
+
+        private void ScrollToAnimated(float target)
+        {
+            _targetOffset = Clamp(target);
+            _animFrom = _offset;
+            _animClock.Restart();
+            if (!_animTimer.Enabled) _animTimer.Start();
+        }
+
+        private void AnimTimer_Tick(object? sender, EventArgs e)
+        {
+            double t = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / AnimationMs);
+            double eased = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+            SetOffset((float)(_animFrom + (_targetOffset - _animFrom) * eased));
+            if (t >= 1.0) StopAnimation();
+        }
+
+        private void StopAnimation()
+        {
+            _animTimer.Stop();
+            _animClock.Reset();
+            _targetOffset = Clamp(_offset);
+        }
+
+        private void SetOffset(float offset)
+        {
+            offset = Clamp(offset);
+            bool moved = (int)Math.Round(offset) != (int)Math.Round(_offset);
+            _offset = offset;
+            if (!_animTimer.Enabled) _targetOffset = offset;
+
+            if (_scrollBar.Visible)
+            {
+                int max = Math.Max(0, _scrollBar.Maximum - _scrollBar.LargeChange + 1);
+                _scrollBar.Value = Math.Clamp((int)Math.Round(offset), 0, max);
+            }
+
+            if (moved) Invalidate();
+        }
+
+        private void UpdateScrollBar()
+        {
+            int total = _itemCount * _itemHeight;
+            bool need = total > ClientSize.Height && ClientSize.Height > 0;
+
+            if (need)
+            {
+                _scrollBar.Minimum = 0;
+                _scrollBar.Maximum = total - 1;
+                _scrollBar.LargeChange = Math.Max(1, ClientSize.Height);
+                _scrollBar.SmallChange = Math.Max(1, _itemHeight / 2);
+            }
+
+            if (_scrollBar.Visible != need)
+            {
+                _scrollBar.Visible = need;
+                Invalidate();
+            }
+        }
+
+        private void EnsureVisible(int index)
+        {
+            if (index < 0) return;
+            float top = (float)index * _itemHeight;
+            float bottom = top + _itemHeight;
+            float view = _animTimer.Enabled ? _targetOffset : _offset;
+
+            if (top < view)
+                ScrollToAnimated(top);
+            else if (bottom > view + ClientSize.Height)
+                ScrollToAnimated(bottom - ClientSize.Height);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateScrollBar();
+            _targetOffset = Clamp(_targetOffset);
+            SetOffset(_offset);
+        }
+
+        // ---- 鼠标与键盘 ----
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            int index = IndexFromPoint(e.Location);
+            if (index >= 0) SelectedIndex = index;
+            base.OnMouseDown(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            switch (keyData & Keys.KeyCode)
+            {
+                case Keys.Up: case Keys.Down: case Keys.PageUp: case Keys.PageDown:
+                case Keys.Home: case Keys.End:
+                    return true;
+            }
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            // 先触发 KeyDown 事件，让外部看到移动前的选中项；外部已处理则不再移动
+            base.OnKeyDown(e);
+            if (e.Handled) return;
+
+            if (_itemCount > 0)
+            {
+                int page = Math.Max(1, ClientSize.Height / _itemHeight);
+                int current = _selectedIndex;
+                int next = e.KeyCode switch
+                {
+                    Keys.Up => current <= 0 ? 0 : current - 1,
+                    Keys.Down => current < 0 ? 0 : Math.Min(_itemCount - 1, current + 1),
+                    Keys.PageUp => Math.Max(0, (current < 0 ? 0 : current) - page),
+                    Keys.PageDown => Math.Min(_itemCount - 1, (current < 0 ? 0 : current) + page),
+                    Keys.Home => 0,
+                    Keys.End => _itemCount - 1,
+                    _ => current,
+                };
+                if (next != current)
+                {
+                    SelectedIndex = next;
+                    e.Handled = true;
+                }
+            }
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); InvalidateRow(_selectedIndex); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); InvalidateRow(_selectedIndex); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _animTimer.Dispose();
+            base.Dispose(disposing);
         }
     }
 
@@ -1183,43 +1815,48 @@ namespace OneFinder
     }
 
     /// <summary>
-    /// 窗口尺寸持久化 — 保存/恢复到 %LocalAppData%\OneFinder\window.json
+    /// 窗口设置：尺寸、位置、置顶、"仅当前笔记本"
     /// </summary>
-    internal static class WindowSizeStore
+    internal sealed record WindowSettings(int Width, int Height, bool TopMost,
+        int? X, int? Y, bool CurrentNotebookOnly);
+
+    /// <summary>
+    /// 窗口设置持久化 — 保存/恢复到 %LocalAppData%\OneFinder\window.json
+    /// </summary>
+    internal static class WindowSettingsStore
     {
         private static string FilePath =>
             Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "OneFinder", "window.json");
 
-        public static (int Width, int Height, bool TopMost)? Load()
+        public static WindowSettings? Load()
         {
             try
             {
                 if (File.Exists(FilePath))
                 {
-                    var json = File.ReadAllText(FilePath);
-                    using var doc = JsonDocument.Parse(json);
-                    int w = doc.RootElement.GetProperty("Width").GetInt32();
-                    int h = doc.RootElement.GetProperty("Height").GetInt32();
-                    bool topMost = doc.RootElement.TryGetProperty("TopMost", out var tm)
-                        && tm.GetBoolean();
-                    return (w, h, topMost);
+                    using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+                    var root = doc.RootElement;
+                    return new WindowSettings(
+                        root.GetProperty("Width").GetInt32(),
+                        root.GetProperty("Height").GetInt32(),
+                        root.TryGetProperty("TopMost", out var tm) && tm.GetBoolean(),
+                        root.TryGetProperty("X", out var xe) && xe.ValueKind == JsonValueKind.Number ? xe.GetInt32() : null,
+                        root.TryGetProperty("Y", out var ye) && ye.ValueKind == JsonValueKind.Number ? ye.GetInt32() : null,
+                        root.TryGetProperty("CurrentNotebookOnly", out var cn) && cn.GetBoolean());
                 }
             }
             catch { }
             return null;
         }
 
-        public static void Save(int width, int height, bool topMost = false)
+        public static void Save(WindowSettings settings)
         {
             try
             {
-                var dir = Path.GetDirectoryName(FilePath)!;
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                var topMostJson = topMost ? "true" : "false";
-                File.WriteAllText(FilePath,
-                    $"{{\"Width\":{width},\"Height\":{height},\"TopMost\":{topMostJson}}}");
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                File.WriteAllText(FilePath, JsonSerializer.Serialize(settings));
             }
             catch { }
         }

@@ -11,6 +11,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- 没有 .NET 8 时允许在更高版本的 .NET 桌面运行时上运行（与安装包的运行时检测一致） -->
+    <RollForward>Major</RollForward>
     <!-- Publish size optimization:
          Framework-dependent (no self-contained runtime, no single-file bundle)
          keeps the install footprint to only the app DLL + EXE stub (~0.3 MB total).

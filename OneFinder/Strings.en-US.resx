@@ -49,6 +49,21 @@
   <data name="StatusSearching" xml:space="preserve">
     <value>Searching… (click again to cancel and re-search)</value>
   </data>
+  <data name="StatusSearchProgress" xml:space="preserve">
+    <value>Searching… scanned {0}/{1} pages, found {2} pages, {3} matches</value>
+  </data>
+  <data name="StatusSkippedLocked" xml:space="preserve">
+    <value> ({0} locked sections not searched — unlock them in OneNote)</value>
+  </data>
+  <data name="StatusSkippedFailed" xml:space="preserve">
+    <value> ({0} pages could not be read)</value>
+  </data>
+  <data name="StatusStartingOneNote" xml:space="preserve">
+    <value>Starting OneNote…</value>
+  </data>
+  <data name="ErrorOneNoteStartFailed" xml:space="preserve">
+    <value>Could not start OneNote. Open OneNote manually and try again.</value>
+  </data>
   <data name="StatusSearchCancelled" xml:space="preserve">
     <value>Search cancelled</value>
   </data>
