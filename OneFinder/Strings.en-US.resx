@@ -23,7 +23,7 @@
 
   <!-- MainForm — Search Controls -->
   <data name="SearchPlaceholder" xml:space="preserve">
-    <value>Enter search keywords...</value>
+    <value>Search keywords, space-separated (↑ for recent)</value>
   </data>
   <data name="SearchButton" xml:space="preserve">
     <value>Search</value>
@@ -153,7 +153,10 @@
   </data>
 
   <!-- OneNoteService — Match Info -->
-  <data name="MatchCountSuffix" xml:space="preserve">
-    <value>+{0} matches</value>
+  <data name="ClearHistory" xml:space="preserve">
+    <value>Clear search history</value>
+  </data>
+  <data name="MatchCount" xml:space="preserve">
+    <value>{0} matches</value>
   </data>
 </root>

@@ -434,7 +434,14 @@ namespace OneFinder
                 {
                     e.SuppressKeyPress = true; // 避免系统提示音
                     _typeTimer.Stop();
+                    _history.Add(_searchBox.Text);
                     StartSearch();
+                }
+                else if (e.KeyCode == Keys.Up && _searchBox.TextLength == 0)
+                {
+                    // 空搜索框按 ↑：最近的搜索
+                    e.Handled = e.SuppressKeyPress = true;
+                    ShowSearchHistory(searchContainer);
                 }
                 else if (e.KeyCode == Keys.Down && _resultList.ItemCount > 0)
                 {
@@ -471,7 +478,11 @@ namespace OneFinder
                 ForeColor = Color.White,
                 Font = new Font(Loc.GetFontPrimary(), 10.5f, FontStyle.Bold),
             };
-            _searchButton.Click += (s, e) => StartSearch();
+            _searchButton.Click += (s, e) =>
+            {
+                _history.Add(_searchBox.Text);
+                StartSearch();
+            };
 
             searchContainer.Controls.Add(_searchBox);
             searchContainer.Controls.Add(separator);
@@ -515,7 +526,14 @@ namespace OneFinder
                 Font = new Font(Loc.GetFontPrimary(), 9.5f),
                 BackColor = ModernColors.CardBackground,
             };
+            _resultList.HeightOf = i => (int)Math.Round((_currentResults[i].IsChild ? 44 : 88) * DpiScale);
             _resultList.DrawItem += ResultList_DrawItem;
+            _resultList.MouseDown += (s, e) =>
+            {
+                // 点击行首的箭头：展开 / 收起
+                int row = _resultList.IndexFromPoint(e.Location);
+                if (e.Button == MouseButtons.Left && IsOnExpander(row, e.X)) ToggleExpand(row);
+            };
             _resultList.DoubleClick += ResultList_DoubleClick;
             _resultList.KeyDown += (s, e) =>
             {
@@ -524,6 +542,11 @@ namespace OneFinder
                     // Enter：跳转后焦点留在 OneFinder，可继续 ↓ 浏览；Ctrl+Enter：切到 OneNote
                     e.Handled = e.SuppressKeyPress = true;
                     NavigateToSelected(keepFocus: !e.Control);
+                }
+                else if (e.KeyCode is Keys.Right or Keys.Left)
+                {
+                    e.Handled = true;
+                    ExpandOrCollapseSelected(expand: e.KeyCode == Keys.Right);
                 }
                 else if (e.KeyCode == Keys.Up && _resultList.SelectedIndex <= 0)
                 {
@@ -624,6 +647,37 @@ namespace OneFinder
         }
 
         private SearchSession? _activeSearch;
+
+        private readonly SearchHistory _history = new();
+        private ContextMenuStrip? _historyMenu;
+
+        /// <summary>在搜索框下方列出最近的搜索；↑↓ 选择，Enter 搜索，Esc 关闭</summary>
+        private void ShowSearchHistory(Control anchor)
+        {
+            if (_history.Items.Count == 0) return;
+
+            _historyMenu?.Dispose();
+            _historyMenu = new ContextMenuStrip { ShowImageMargin = false, Font = _searchBox.Font };
+            foreach (string query in _history.Items)
+            {
+                // 菜单文字里的 & 会被当成快捷键标记；太长的截断显示
+                string text = query.Length > 60 ? query[..60] + "…" : query;
+                _historyMenu.Items.Add(text.Replace("&", "&&"), null, (s, e) =>
+                {
+                    _searchBox.Text = query;
+                    FocusSearchBox(selectAll: false);
+                    _typeTimer.Stop();
+                    _history.Add(query);
+                    StartSearch();
+                });
+            }
+            _historyMenu.Items.Add(new ToolStripSeparator());
+            _historyMenu.Items.Add(Loc.Get("ClearHistory"), null, (s, e) => _history.Clear());
+
+            _historyMenu.MinimumSize = new Size(anchor.Width, 0);
+            _historyMenu.Show(anchor, new Point(0, anchor.Height));
+            _historyMenu.Items[0].Select();
+        }
 
         private void StartSearch()
         {
@@ -891,9 +945,7 @@ namespace OneFinder
                     PageName         = pageResult.PageName,
                     PageId           = pageResult.PageId,
                     Snippet          = string.Empty,
-                    ObjectId         = null,
-                    MatchIndex       = 0,
-                    TotalMatches     = 0,
+                    PageOrdinal      = _currentResults.Count,
                     LastModifiedTime = pageResult.LastModifiedTime,
                 };
 
@@ -910,36 +962,86 @@ namespace OneFinder
         }
 
         /// <summary>
-        /// 把一个命中页面的各处匹配追加到列表末尾，返回追加的匹配数
+        /// 把一个命中页面作为一行追加到列表末尾，返回该页面的匹配数
         /// </summary>
         private int AppendPageResult(PageResult pageResult)
         {
-            int matchCount = pageResult.Snippets.Count;
-            for (int i = 0; i < matchCount; i++)
-            {
-                var matchResult = new MatchResult
-                {
-                    NotebookName = pageResult.NotebookName,
-                    SectionName = pageResult.SectionName,
-                    PageName = pageResult.PageName,
-                    PageId = pageResult.PageId,
-                    Snippet = pageResult.Snippets[i].Text,
-                    HighlightStart = pageResult.Snippets[i].HighlightStart,
-                    HighlightLength = pageResult.Snippets[i].HighlightLength,
-                    ObjectId = i < pageResult.HitObjectIds.Count
-                        ? pageResult.HitObjectIds[i]
-                        : null,
-                    MatchIndex = i + 1,
-                    TotalMatches = matchCount,
-                    LastModifiedTime = pageResult.LastModifiedTime,
-                };
+            int ordinal = _currentResults.Count == 0 ? 0 : _currentResults[^1].PageOrdinal + 1;
+            _currentResults.Add(CreateRow(pageResult, 0, ordinal));
+            _resultList.ItemCount = _currentResults.Count;
+            return pageResult.Hits.Count;
+        }
 
-                _currentResults.Add(matchResult);
+        /// <summary>第 0 处匹配是页面行，其余是子行。片段在这里才生成，没展开的页面不必计算。</summary>
+        private static MatchResult CreateRow(PageResult page, int hitIndex, int ordinal)
+        {
+            var hit = page.Hits[hitIndex];
+            var snippet = page.Query!.ExtractSnippet(hit.Text);
+            return new MatchResult
+            {
+                NotebookName = page.NotebookName,
+                SectionName = page.SectionName,
+                PageName = page.PageName,
+                PageId = page.PageId,
+                Snippet = snippet.Text,
+                Highlights = snippet.Highlights,
+                TitleHighlights = hitIndex == 0 ? page.Query.FindRanges(page.PageName) : Array.Empty<TextRange>(),
+                ObjectId = hit.ObjectId,
+                Page = page,
+                PageOrdinal = ordinal,
+                IsChild = hitIndex > 0,
+            };
+        }
+
+        /// <summary>展开或收起一个页面的其余匹配，选中项保持在原来的内容上</summary>
+        private void ToggleExpand(int row)
+        {
+            if (row < 0 || row >= _currentResults.Count || !_currentResults[row].CanExpand) return;
+
+            var parent = _currentResults[row];
+            int children = parent.TotalMatches - 1;
+            int selected = _resultList.SelectedIndex;
+
+            if (parent.Expanded)
+            {
+                _currentResults.RemoveRange(row + 1, children);
+                if (selected > row) selected = selected <= row + children ? row : selected - children;
+            }
+            else
+            {
+                _currentResults.InsertRange(row + 1, Enumerable.Range(1, children)
+                    .Select(i => CreateRow(parent.Page!, i, parent.PageOrdinal)));
+                if (selected > row) selected += children;
             }
 
-            _resultList.ItemCount = _currentResults.Count;
-            return matchCount;
+            parent.Expanded = !parent.Expanded;
+            _resultList.Relayout(_currentResults.Count, selected);
+            _resultList.EnsureRangeVisible(row, parent.Expanded ? row + children : row);
         }
+
+        /// <summary>→ 展开，已展开时进入第一处；← 收起，在子行上时回到所属页面</summary>
+        private void ExpandOrCollapseSelected(bool expand)
+        {
+            int row = _resultList.SelectedIndex;
+            if (row < 0 || row >= _currentResults.Count) return;
+
+            if (expand)
+            {
+                if (!_currentResults[row].CanExpand) return;
+                if (_currentResults[row].Expanded) _resultList.SelectedIndex = row + 1;
+                else ToggleExpand(row);
+                return;
+            }
+
+            while (_currentResults[row].IsChild) row--;
+            if (!_currentResults[row].Expanded) return;
+            _resultList.SelectedIndex = row;
+            ToggleExpand(row);
+        }
+
+        /// <summary>鼠标是否在可展开页面的箭头上（行首图标所在的一列）</summary>
+        private bool IsOnExpander(int row, int x) =>
+            row >= 0 && row < _currentResults.Count && _currentResults[row].CanExpand && x < S(56);
 
         // Custom Drawing
 
@@ -959,7 +1061,6 @@ namespace OneFinder
         private readonly SolidBrush _hintBrush = new(ModernColors.TextHint);
         private readonly SolidBrush _snippetBrush = new(ModernColors.TextSecondary);
         private readonly SolidBrush _highlightBrush = new(ModernColors.Highlight);
-        private readonly SolidBrush _highlightBgBrush = new(ModernColors.HighlightBg);
         private readonly Pen _separatorPen = new(ModernColors.Divider);
 
         /// <summary>
@@ -980,7 +1081,7 @@ namespace OneFinder
             bool isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
 
             g.FillRectangle(isSelected ? _selectionBgBrush
-                : (e.Index % 2 == 0 ? _cardBgBrush : _altRowBgBrush), e.Bounds);
+                : (match.PageOrdinal % 2 == 0 ? _cardBgBrush : _altRowBgBrush), e.Bounds);
 
             if (isSelected)
             {
@@ -989,14 +1090,28 @@ namespace OneFinder
             }
 
             float leftMargin = e.Bounds.Left + S(isSelected ? 16 : 12);
+            float contentX = leftMargin + S(44);
+            int snippetWidth = e.Bounds.Width - (int)contentX - (int)S(12);
+
+            if (match.IsChild)
+            {
+                // 子行：只有片段，与页面行的片段左对齐
+                DrawHighlightedText(g, match.Snippet, match.Highlights, _snippetFont, _snippetBrush,
+                    contentX, e.Bounds.Top + (e.Bounds.Height - _snippetFont.GetHeight(g)) / 2, snippetWidth);
+                DrawRowSeparator(g, e, isSelected);
+                return;
+            }
+
             float topMargin = e.Bounds.Top + S(14);
 
-            g.DrawString(Loc.Get("PageIcon"), _iconFont, _hintBrush,
-                new PointF(leftMargin, topMargin - S(1)));
+            if (match.CanExpand)
+                DrawExpander(g, leftMargin + S(18), topMargin + S(16), match.Expanded);
+            else
+                g.DrawString(Loc.Get("PageIcon"), _iconFont, _hintBrush,
+                    new PointF(leftMargin, topMargin - S(1)));
 
-            float contentX = leftMargin + S(44);
-            g.DrawString(match.PageName, _pageNameFont, _pageNameBrush,
-                new PointF(contentX, topMargin));
+            DrawHighlightedText(g, match.PageName, match.TitleHighlights, _pageNameFont, _pageNameBrush,
+                contentX, topMargin, int.MaxValue);
 
             var pageNameSize = g.MeasureString(match.PageName, _pageNameFont);
 
@@ -1021,8 +1136,8 @@ namespace OneFinder
             if (!string.IsNullOrEmpty(match.Snippet))
             {
                 // 有片段内容：搜索匹配（高亮）或最近页面的预览文本
-                DrawHighlightedSnippet(g, match.Snippet, match.HighlightStart, match.HighlightLength,
-                    _snippetFont, _snippetBrush, _highlightBrush, snippetX, snippetY, e.Bounds.Width - (int)snippetX - (int)S(12));
+                DrawHighlightedText(g, match.Snippet, match.Highlights, _snippetFont, _snippetBrush,
+                    snippetX, snippetY, snippetWidth);
             }
             else if (match.LastModifiedTime != DateTime.MinValue)
             {
@@ -1031,57 +1146,84 @@ namespace OneFinder
                     new PointF(snippetX, snippetY));
             }
 
-            if (!isSelected)
-            {
-                g.DrawLine(_separatorPen,
-                    e.Bounds.Left + S(12), e.Bounds.Bottom - 1,
-                    e.Bounds.Right - S(12), e.Bounds.Bottom - 1);
-            }
+            DrawRowSeparator(g, e, isSelected);
         }
 
-        private void DrawHighlightedSnippet(Graphics g, string text, int highlightStart, int highlightLength,
-            Font font, Brush normalBrush, Brush highlightBrush, float x, float y, int maxWidth)
+        private void DrawRowSeparator(Graphics g, DrawItemEventArgs e, bool isSelected)
         {
-            float currentX = x;
+            // 分隔线只画在两个页面之间
+            bool lastRowOfPage = e.Index + 1 >= _currentResults.Count || !_currentResults[e.Index + 1].IsChild;
+            if (isSelected || !lastRowOfPage) return;
+            g.DrawLine(_separatorPen,
+                e.Bounds.Left + S(12), e.Bounds.Bottom - 1,
+                e.Bounds.Right - S(12), e.Bounds.Bottom - 1);
+        }
 
-            if (highlightStart >= 0 && highlightLength > 0 && highlightStart + highlightLength <= text.Length)
+        /// <summary>展开箭头：收起时朝右，展开时朝下</summary>
+        private void DrawExpander(Graphics g, float cx, float cy, bool expanded)
+        {
+            float a = S(8), h = S(5);
+            var points = expanded
+                ? new[] { new PointF(cx - a, cy - h), new PointF(cx + a, cy - h), new PointF(cx, cy + h) }
+                : new[] { new PointF(cx - h, cy - a), new PointF(cx - h, cy + a), new PointF(cx + h, cy) };
+            var smoothing = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.FillPolygon(_accentBrush, points);
+            g.SmoothingMode = smoothing;
+        }
+
+        private const int MaxMeasuredRanges = 32; // GDI+ 一次最多测量 32 个字符范围
+
+        /// <summary>
+        /// 画一行文字，超出宽度时截断加省略号；高亮部分用黄底黑字盖在原位置上，字距不变
+        /// </summary>
+        private void DrawHighlightedText(Graphics g, string text, IReadOnlyList<TextRange> highlights,
+            Font font, Brush brush, float x, float y, int maxWidth)
+        {
+            int kept = text.Length;
+            if (g.MeasureString(text, font).Width > maxWidth)
             {
-                string before = text.Substring(0, highlightStart);
-                if (before.Length > 0)
+                int low = 0, high = text.Length;
+                while (low < high)
                 {
-                    g.DrawString(before, font, normalBrush, new PointF(currentX, y));
-                    currentX += g.MeasureString(before, font).Width;
+                    int mid = (low + high + 1) / 2;
+                    if (g.MeasureString(text[..mid] + "...", font).Width <= maxWidth) low = mid;
+                    else high = mid - 1;
                 }
-
-                string highlighted = text.Substring(highlightStart, highlightLength);
-                var highlightSize = g.MeasureString(highlighted, font);
-                g.FillRectangle(_highlightBgBrush, currentX - S(2), y, highlightSize.Width + S(4), highlightSize.Height);
-                g.DrawString(highlighted, font, highlightBrush, new PointF(currentX, y));
-                currentX += highlightSize.Width;
-
-                text = text.Substring(highlightStart + highlightLength);
+                kept = low;
+                text = text[..kept] + "...";
             }
 
-            // 剩余文字超出宽度时截断加省略号
-            string remaining = text;
-            if (remaining.Length > 0 && g.MeasureString(remaining, font).Width + currentX - x > maxWidth)
-            {
-                while (remaining.Length > 0 &&
-                       g.MeasureString(remaining + "...", font).Width + currentX - x > maxWidth)
-                {
-                    remaining = remaining.Substring(0, remaining.Length - 1);
-                }
-                remaining += "...";
-            }
+            var origin = new PointF(x, y);
+            g.DrawString(text, font, brush, origin);
 
-            if (remaining.Length > 0)
-                g.DrawString(remaining, font, normalBrush, new PointF(currentX, y));
+            var ranges = highlights.Where(r => r.Start < kept).Take(MaxMeasuredRanges)
+                .Select(r => new CharacterRange(r.Start, Math.Min(r.End, kept) - r.Start)).ToArray();
+            if (ranges.Length == 0) return;
+
+            using var format = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces);
+            format.SetMeasurableCharacterRanges(ranges);
+            foreach (var region in g.MeasureCharacterRanges(text, font, new RectangleF(x, y, 100000, 1000), format))
+            {
+                using (region)
+                {
+                    var state = g.Save();
+                    g.IntersectClip(RectangleF.Inflate(region.GetBounds(g), S(1), 0));
+                    g.Clear(ModernColors.HighlightBg);
+                    g.DrawString(text, font, _highlightBrush, origin);
+                    g.Restore(state);
+                }
+            }
         }
 
         // Navigation
         // 双击：OneNote 最小化时恢复它的窗口但不抢焦点；未最小化时行为不变
-        private void ResultList_DoubleClick(object? sender, EventArgs e) =>
+        private void ResultList_DoubleClick(object? sender, EventArgs e)
+        {
+            // 在箭头上连续点击只是展开 / 收起
+            if (IsOnExpander(_resultList.SelectedIndex, _resultList.PointToClient(Cursor.Position).X)) return;
             NavigateToSelected(keepFocus: false, restoreQuietly: true);
+        }
 
         private void NavigateToSelected(bool keepFocus, bool restoreQuietly = false)
         {
@@ -1089,6 +1231,7 @@ namespace OneFinder
             if (idx < 0 || idx >= _currentResults.Count) return;
 
             var match = _currentResults[idx];
+            if (match.Page != null) _history.Add(_searchBox.Text);
             // OneNote 最小化时，NavigateTo 恢复窗口会同时激活 OneNote、抢走焦点：先自己恢复窗口但不激活
             bool quiet = keepFocus || restoreQuietly;
             bool restored = false;
@@ -1356,6 +1499,8 @@ namespace OneFinder
         private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 15 };
         private readonly System.Diagnostics.Stopwatch _animClock = new();
 
+        // 每行的顶部位置，末尾多一项为总高度
+        private readonly List<int> _tops = new() { 0 };
         private int _itemCount;
         private int _selectedIndex = -1;
         private int _itemHeight = 88;
@@ -1394,6 +1539,43 @@ namespace OneFinder
             set { _itemHeight = Math.Max(1, value); UpdateScrollBar(); Invalidate(); }
         }
 
+        /// <summary>每行的高度；不设置时都是 ItemHeight</summary>
+        public Func<int, int>? HeightOf { get; set; }
+
+        private void ExtendTops(int count)
+        {
+            for (int i = _tops.Count - 1; i < count; i++)
+                _tops.Add(_tops[i] + Math.Max(1, HeightOf?.Invoke(i) ?? _itemHeight));
+        }
+
+        /// <summary>中间插入或删除了行：重新计算各行位置，滚动位置不变，并设置新的选中项</summary>
+        public void Relayout(int count, int selectedIndex)
+        {
+            StopAnimation();
+            _tops.RemoveRange(1, _tops.Count - 1);
+            ExtendTops(count);
+            _itemCount = count;
+            _selectedIndex = selectedIndex >= 0 && selectedIndex < count ? selectedIndex : -1;
+            UpdateScrollBar();
+            SetOffset(_offset);
+            Invalidate();
+        }
+
+        /// <summary>尽量让 first..last 都可见；放不下时保证 first 可见</summary>
+        public void EnsureRangeVisible(int first, int last)
+        {
+            if (first < 0 || last >= _itemCount || last < first) return;
+            float target = Math.Min(_tops[first], Math.Max(_offset, _tops[last + 1] - ClientSize.Height));
+            if (target != _offset) ScrollToAnimated(target);
+        }
+
+        /// <summary>包含内容位置 y 的行</summary>
+        private int RowAt(int y)
+        {
+            int i = _tops.BinarySearch(y);
+            return i >= 0 ? i : ~i - 1;
+        }
+
         /// <summary>条数。追加结果时直接设为新的条数，滚动位置和选中项保持不变。</summary>
         public int ItemCount
         {
@@ -1402,6 +1584,8 @@ namespace OneFinder
             {
                 value = Math.Max(0, value);
                 if (value == _itemCount) return;
+                if (value < _itemCount) _tops.RemoveRange(value + 1, _tops.Count - value - 1);
+                ExtendTops(value);
                 _itemCount = value;
                 if (_selectedIndex >= value) _selectedIndex = -1;
                 UpdateScrollBar();
@@ -1429,6 +1613,7 @@ namespace OneFinder
         public void Reset()
         {
             StopAnimation();
+            _tops.RemoveRange(1, _tops.Count - 1);
             _itemCount = 0;
             _selectedIndex = -1;
             _offset = _targetOffset = 0;
@@ -1437,17 +1622,17 @@ namespace OneFinder
         }
 
         public Rectangle GetItemRectangle(int index) =>
-            new(0, index * _itemHeight - (int)Math.Round(_offset), ContentWidth, _itemHeight);
+            new(0, _tops[index] - (int)Math.Round(_offset), ContentWidth, _tops[index + 1] - _tops[index]);
 
         public int IndexFromPoint(Point p)
         {
             if (p.X >= ContentWidth) return -1;
-            int index = (int)((p.Y + Math.Round(_offset)) / _itemHeight);
+            int index = RowAt(p.Y + (int)Math.Round(_offset));
             return index >= 0 && index < _itemCount ? index : -1;
         }
 
         private int ContentWidth => ClientSize.Width - (_scrollBar.Visible ? _scrollBar.Width : 0);
-        private float MaxOffset => Math.Max(0, (float)_itemCount * _itemHeight - ClientSize.Height);
+        private float MaxOffset => Math.Max(0, (float)_tops[^1] - ClientSize.Height);
         private float Clamp(float offset) => Math.Clamp(offset, 0, MaxOffset);
 
         private void InvalidateRow(int index)
@@ -1463,16 +1648,12 @@ namespace OneFinder
 
             if (_itemCount == 0 || DrawItem == null) return;
 
-            int offset = (int)Math.Round(_offset);
-            int first = Math.Max(0, offset / _itemHeight);
-            int width = ContentWidth;
+            int first = Math.Max(0, RowAt((int)Math.Round(_offset)));
 
             for (int i = first; i < _itemCount; i++)
             {
-                int y = i * _itemHeight - offset;
-                if (y >= ClientSize.Height) break;
-
-                var bounds = new Rectangle(0, y, width, _itemHeight);
+                var bounds = GetItemRectangle(i);
+                if (bounds.Top >= ClientSize.Height) break;
                 if (!bounds.IntersectsWith(e.ClipRectangle)) continue;
 
                 var state = i == _selectedIndex
@@ -1548,7 +1729,7 @@ namespace OneFinder
 
         private void UpdateScrollBar()
         {
-            int total = _itemCount * _itemHeight;
+            int total = _tops[^1];
             bool need = total > ClientSize.Height && ClientSize.Height > 0;
 
             if (need)
@@ -1569,8 +1750,8 @@ namespace OneFinder
         private void EnsureVisible(int index)
         {
             if (index < 0) return;
-            float top = (float)index * _itemHeight;
-            float bottom = top + _itemHeight;
+            float top = _tops[index];
+            float bottom = _tops[index + 1];
             float view = _animTimer.Enabled ? _targetOffset : _offset;
 
             if (top < view)
@@ -1602,7 +1783,7 @@ namespace OneFinder
             switch (keyData & Keys.KeyCode)
             {
                 case Keys.Up: case Keys.Down: case Keys.PageUp: case Keys.PageDown:
-                case Keys.Home: case Keys.End:
+                case Keys.Home: case Keys.End: case Keys.Left: case Keys.Right:
                     return true;
             }
             return base.IsInputKey(keyData);
@@ -1616,14 +1797,14 @@ namespace OneFinder
 
             if (_itemCount > 0)
             {
-                int page = Math.Max(1, ClientSize.Height / _itemHeight);
                 int current = _selectedIndex;
+                int top = _tops[Math.Max(0, current)];
                 int next = e.KeyCode switch
                 {
                     Keys.Up => current <= 0 ? 0 : current - 1,
                     Keys.Down => current < 0 ? 0 : Math.Min(_itemCount - 1, current + 1),
-                    Keys.PageUp => Math.Max(0, (current < 0 ? 0 : current) - page),
-                    Keys.PageDown => Math.Min(_itemCount - 1, (current < 0 ? 0 : current) + page),
+                    Keys.PageUp => Math.Min(Math.Max(0, current - 1), Math.Max(0, RowAt(top - ClientSize.Height))),
+                    Keys.PageDown => Math.Min(_itemCount - 1, Math.Max(current + 1, RowAt(top + ClientSize.Height))),
                     Keys.Home => 0,
                     Keys.End => _itemCount - 1,
                     _ => current,

@@ -23,7 +23,7 @@
 
   <!-- MainForm — 搜索控件 -->
   <data name="SearchPlaceholder" xml:space="preserve">
-    <value>输入搜索关键词...</value>
+    <value>输入搜索关键词…（空格分隔多个词，↑ 最近搜索）</value>
   </data>
   <data name="SearchButton" xml:space="preserve">
     <value>搜索</value>
@@ -153,7 +153,10 @@
   </data>
 
   <!-- OneNoteService — 匹配信息 -->
-  <data name="MatchCountSuffix" xml:space="preserve">
-    <value>+{0} 处匹配</value>
+  <data name="ClearHistory" xml:space="preserve">
+    <value>清除搜索历史</value>
+  </data>
+  <data name="MatchCount" xml:space="preserve">
+    <value>{0} 处匹配</value>
   </data>
 </root>

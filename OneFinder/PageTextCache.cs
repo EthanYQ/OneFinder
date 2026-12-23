@@ -23,7 +23,8 @@ namespace OneFinder
         public static PageTextCache Shared { get; } = new();
 
         private const uint Magic = 0x4350464F; // "OFPC"
-        private const int FormatVersion = 1;
+        // 2：修复同一段落中紧邻的 <T> 被跳过，旧缓存需要重建
+        private const int FormatVersion = 2;
 
         private static string FilePath =>
             Path.Combine(

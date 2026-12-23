@@ -30,7 +30,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 ## 使用
 
 1. 在 OneNote 的“开始”选项卡中找到 OneFinder，点击“全文搜索”
-2. 输入关键词，停止输入后自动搜索（也可以按 Enter 或点击“搜索”），最近修改的页面先出现。
+2. 输入关键词，停止输入后自动搜索（也可以按 Enter 或点击“搜索”），标题命中的页面排在最前，其余按最近修改排序。每个页面一行，有多处匹配时点行首箭头展开。
 3. 双击结果跳转到对应页面。
 
 搜索框为空时点击搜索（或首次打开时），会列出最近修改的页面。
@@ -40,6 +40,8 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 | 按键                  | 作用                                               |
 | --------------------- | -------------------------------------------------- |
 | ↓（在搜索框中）       | 进入结果列表                                       |
+| ↑（搜索框为空时）     | 列出最近的 20 条搜索                               |
+| → / ←（在结果列表中） | 展开 / 收起页面的其余匹配                          |
 | Enter（在结果列表中） | 跳转到选中的页面，焦点留在 OneFinder，可以继续浏览 |
 | Ctrl+Enter            | 跳转并切换到 OneNote                               |
 | Ctrl+F                | 回到搜索框                                         |
@@ -47,8 +49,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 ### 注意事项
 
-- 关键词只支持完全匹配
-- 同一页面最多显示 5 条匹配结果
+- 空格分隔的多个词都出现在同一页面（含标题）才算命中；加引号的 `"..."` 按整个短语匹配，不区分大小写
 - 回收站中的页面和未解锁的加密分区会被跳过；已解锁的加密分区可以搜索
 - 为了加快搜索，页面文本会缓存在 `%LocalAppData%\OneFinder`（加密分区的内容不缓存）
 - 笔记本和页面越多，搜索越慢。页面量很大时，OneNote 可能会短暂卡顿：OneNote 的接口只能逐页读取页面内容，阻塞 OneNote 主进程。

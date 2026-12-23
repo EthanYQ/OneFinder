@@ -13,11 +13,6 @@ using Application = Microsoft.Office.Interop.OneNote.Application;
 namespace OneFinder
 {
     /// <summary>
-    /// 一处匹配的上下文片段；高亮位置单独记录，不在文字里插标记（原文可能含方括号）
-    /// </summary>
-    public sealed record SnippetText(string Text, int HighlightStart, int HighlightLength);
-
-    /// <summary>
     /// 搜索中被跳过的范围，用于告诉用户哪些内容没有搜到
     /// </summary>
     public sealed class SearchStats
@@ -47,34 +42,15 @@ namespace OneFinder
         /// </summary>
         public DateTime LastModifiedTime { get; set; }
 
-        /// <summary>
-        /// 命中片段列表（包含前后文）
-        /// </summary>
-        public List<SnippetText> Snippets { get; set; } = new();
+        /// <summary>命中的文本块，按页面中的顺序；最近修改列表为空</summary>
+        internal IReadOnlyList<PageTextCache.TextBlock> Hits { get; init; } = Array.Empty<PageTextCache.TextBlock>();
 
-        /// <summary>
-        /// 命中对象的 ID 列表（用于页内导航）
-        /// </summary>
-        public List<string> HitObjectIds { get; set; } = new();
-
-        public override string ToString() =>
-            $"{NotebookName}  ▸ {SectionName}  ▸ {PageName}";
-
-        public string GetDisplayText()
-        {
-            string basePath = ToString();
-            if (Snippets.Count == 0) return basePath;
-
-            string firstSnippet = Snippets[0].Text;
-            if (Snippets.Count > 1)
-                return $"{basePath}\n    {firstSnippet} … ({Loc.Fmt("MatchCountSuffix", Snippets.Count - 1)})";
-            else
-                return $"{basePath}\n    {firstSnippet}";
-        }
+        /// <summary>产生这个结果的搜索条件，用于生成片段和高亮</summary>
+        public SearchQuery? Query { get; init; }
     }
 
     /// <summary>
-    /// 代表单个匹配项（用于列表显示）
+    /// 结果列表中的一行：页面行，或展开后的子行（该页面的其余匹配）
     /// </summary>
     public class MatchResult
     {
@@ -85,33 +61,43 @@ namespace OneFinder
 
         public string Snippet { get; set; } = string.Empty;
 
-        /// <summary>片段中高亮的起始位置和长度；-1 表示不高亮（如最近修改列表的预览）</summary>
-        public int HighlightStart { get; set; } = -1;
-        public int HighlightLength { get; set; }
+        /// <summary>片段中的高亮范围；为空表示不高亮（如最近修改列表的预览）</summary>
+        public IReadOnlyList<TextRange> Highlights { get; set; } = Array.Empty<TextRange>();
+
+        /// <summary>标题中的高亮范围</summary>
+        public IReadOnlyList<TextRange> TitleHighlights { get; set; } = Array.Empty<TextRange>();
 
         public string? ObjectId { get; set; }
-        public int MatchIndex { get; set; }
-        public int TotalMatches { get; set; }
+
+        /// <summary>来源页面；最近修改列表为 null</summary>
+        public PageResult? Page { get; set; }
+
+        /// <summary>页面在结果中的序号，同一页面的各行底色一致</summary>
+        public int PageOrdinal { get; set; }
+
+        /// <summary>展开后显示的子行</summary>
+        public bool IsChild { get; set; }
+
+        public bool Expanded { get; set; }
+
+        public int TotalMatches => Page?.Hits.Count ?? 0;
+
+        /// <summary>页面行，且有不止一处匹配</summary>
+        public bool CanExpand => !IsChild && TotalMatches > 1;
 
         /// <summary>
         /// 页面最后修改时间（用于"最近修改"列表显示；搜索匹配为 DateTime.MinValue）
         /// </summary>
         public DateTime LastModifiedTime { get; set; }
 
-        public string GetPagePath() =>
-            $"{NotebookName}  ▸ {SectionName}  ▸ {PageName}";
-
-        public string GetMatchInfo() =>
-            TotalMatches > 1 ? $"[{MatchIndex}/{TotalMatches}]" : "";
-
         /// <summary>
-        /// 获取用于列表显示的辅助信息：搜索结果显示匹配序号，最近修改列表显示相对时间
+        /// 获取用于列表显示的辅助信息：搜索结果显示匹配数，最近修改列表显示相对时间
         /// </summary>
         public string GetSecondaryInfo()
         {
             if (LastModifiedTime != DateTime.MinValue)
                 return FormatRelativeTime(LastModifiedTime);
-            return GetMatchInfo();
+            return TotalMatches > 1 ? Loc.Fmt("MatchCount", TotalMatches) : "";
         }
 
         public static string FormatRelativeTime(DateTime time)
@@ -295,8 +281,6 @@ namespace OneFinder
                     PageName         = pageName,
                     PageId           = pageId,
                     LastModifiedTime = lastModified,
-                    Snippets         = new List<SnippetText>(),
-                    HitObjectIds     = new List<string>(),
                 }, lastModified));
             }
 
@@ -396,7 +380,7 @@ namespace OneFinder
 
         /// <summary>
         /// 执行页面搜索（XML 级全文匹配，逐页扫描、不依赖 Windows Search 索引）。
-        /// 按页面最后修改时间倒序扫描；每找到一个命中页面就调用 onResult，便于界面实时显示。
+        /// 先扫标题含有全部关键词的页面，再扫其余页面，各自按最后修改时间倒序；每找到一个命中页面就调用 onResult，便于界面实时显示。
         /// 未修改的页面直接使用 PageTextCache 中的文本，跳过 GetPageContent。
         /// </summary>
         public List<PageResult> Search(string query, bool currentNotebookOnly = false,
@@ -411,7 +395,7 @@ namespace OneFinder
             if (string.IsNullOrWhiteSpace(query)) return new List<PageResult>();
 
             var results = new List<PageResult>();
-            string normalizedQuery = NormalizeWhitespace(query);
+            var parsed = SearchQuery.Parse(query);
             var cache = PageTextCache.Shared;
             cache.EnsureLoaded();
 
@@ -438,6 +422,9 @@ namespace OneFinder
             var pages = CollectPages(hierarchy, currentNotebookOnly ? currentNotebookId : null, stats);
             onProgress?.Invoke(0, pages.Count);
 
+            // 2. 标题命中的页面最相关，先扫描它们，结果自然排在前面（稳定排序，组内仍是最近修改的在前）
+            pages = pages.OrderByDescending(p => parsed.AllIn(p.PageName)).ToList();
+
             // 3. 逐页匹配
             for (int i = 0; i < pages.Count; i++)
             {
@@ -450,11 +437,9 @@ namespace OneFinder
                 {
                     var blocks = GetPageBlocks(p);
 
-                    var snippets = new List<SnippetText>();
-                    var hitObjectIds = new List<string>();
-                    MatchTextBlocks(blocks, normalizedQuery, snippets, hitObjectIds);
+                    var hits = FindHits(blocks, parsed, p.PageName);
 
-                    if (snippets.Count > 0)
+                    if (hits.Count > 0)
                     {
                         var result = new PageResult
                         {
@@ -462,8 +447,8 @@ namespace OneFinder
                             SectionName  = p.SectionName,
                             PageName     = p.PageName,
                             PageId       = p.PageId,
-                            Snippets     = snippets,
-                            HitObjectIds = hitObjectIds,
+                            Hits         = hits,
+                            Query        = parsed,
                         };
                         results.Add(result);
                         onResult?.Invoke(result);
@@ -627,8 +612,11 @@ namespace OneFinder
 
             var oeStack = new Stack<(int Depth, string? ObjectId)>();
 
-            while (xmlReader.Read())
+            // ReadInnerXml 读完后已经停在下一个节点上，此时不能再 Read()，否则会跳过紧邻的 <T>
+            bool onNextNode = false;
+            while (onNextNode ? !xmlReader.EOF : xmlReader.Read())
             {
+                onNextNode = false;
                 switch (xmlReader.NodeType)
                 {
                     case XmlNodeType.Element:
@@ -650,6 +638,7 @@ namespace OneFinder
                         }
 
                         string rawText = xmlReader.ReadInnerXml();
+                        onNextNode = true;
                         if (string.IsNullOrWhiteSpace(rawText))
                         {
                             continue;
@@ -680,47 +669,23 @@ namespace OneFinder
             return blocks.ToArray();
         }
 
-        private void MatchTextBlocks(PageTextCache.TextBlock[] blocks, string query,
-            List<SnippetText> snippets, List<string> hitObjectIds)
-        {
-            foreach (var block in blocks)
-            {
-                int index = block.Text.IndexOf(query, SearchComparison);
-                if (index < 0)
-                {
-                    continue;
-                }
-
-                snippets.Add(ExtractSnippet(block.Text, index, query.Length));
-
-                if (!string.IsNullOrEmpty(block.ObjectId))
-                {
-                    hitObjectIds.Add(block.ObjectId);
-                }
-
-                if (snippets.Count >= 5)
-                {
-                    return;
-                }
-            }
-        }
-
         /// <summary>
-        /// 取匹配处前后各 contextLength 个字符作为片段，记录高亮位置。
-        /// text 已经过空白规范化，截取后无需再处理。
+        /// 页面中命中的文本块；所有词都要在页面（含标题）中出现，否则为空
         /// </summary>
-        private SnippetText ExtractSnippet(string text, int matchIndex, int matchLength, int contextLength = 30)
+        private static List<PageTextCache.TextBlock> FindHits(PageTextCache.TextBlock[] blocks,
+            SearchQuery query, string pageName)
         {
-            int start = Math.Max(0, matchIndex - contextLength);
-            int end = Math.Min(text.Length, matchIndex + matchLength + contextLength);
+            var hits = query.Match(Array.ConvertAll(blocks, b => b.Text)).ConvertAll(i => blocks[i]);
 
-            string prefix = start > 0 ? "…" : "";
-            string suffix = end < text.Length ? "…" : "";
+            // 目录树里的标题命中、页面内容里却没有（标题写法不同等）：仍然算命中，不遗漏
+            if (hits.Count == 0 && query.AllIn(pageName))
+                hits.Add(new PageTextCache.TextBlock(pageName, null));
 
-            return new SnippetText(
-                prefix + text.Substring(start, end - start) + suffix,
-                prefix.Length + (matchIndex - start),
-                matchLength);
+            // 标题已在页面行里高亮显示，正文还有匹配时不再单列一处
+            if (hits.Count > 1 && string.Equals(hits[0].Text, pageName, StringComparison.Ordinal))
+                hits.RemoveAt(0);
+
+            return hits;
         }
 
         private string BuildSearchableTextMirror(string rawText, bool fastSearch)
