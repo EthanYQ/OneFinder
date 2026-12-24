@@ -51,7 +51,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 - 空格分隔的多个词都出现在同一页面（含标题）才算命中；加引号的 `"..."` 按整个短语匹配，不区分大小写
 - 回收站中的页面和未解锁的加密分区会被跳过；已解锁的加密分区可以搜索
-- 为了加快搜索，页面文本会缓存在 `%LocalAppData%\OneFinder`（加密分区的内容不缓存）
+- 首次搜索偏慢，之后很快：第一次要逐页读取笔记，读过的页面文本会缓存在 `%LocalAppData%\OneFinder`，之后只重新读取修改过的页面。启动后会在后台自动建立缓存，更新版本后可能需要重建一次。加密分区的内容不缓存，每次都重新读取
 - 笔记本和页面越多，搜索越慢。页面量很大时，OneNote 可能会短暂卡顿：OneNote 的接口只能逐页读取页面内容，阻塞 OneNote 主进程。
 
 ## 从源码构建
