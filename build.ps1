@@ -144,6 +144,21 @@ wix build $WxsFile `
 
 if ($LASTEXITCODE -ne 0) { Write-Error "wix build failed"; exit 1 }
 
+# Require elevation. WiX marks every Scope="perUser" package as "no elevation needed"
+# (bit 8 of the Word Count summary property, PID 15) and has no option to change it.
+# Without elevation, upgrading an install outside the user profile (default: D:\) fails with
+# error 1926 on the backups in D:\Config.Msi. The install stays per-user (HKCU registration).
+$comInvoke = { param($obj, $name, $kind, $arguments) $obj.GetType().InvokeMember($name, $kind, $null, $obj, [object[]]$arguments) }
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database  = & $comInvoke $installer 'OpenDatabase' 'InvokeMethod' @([string]$OutputMsi, [int]1)
+$summary   = & $comInvoke $database 'SummaryInformation' 'GetProperty' @([int]1)
+$wordCount = [int](& $comInvoke $summary 'Property' 'GetProperty' @([int]15))
+[void](& $comInvoke $summary 'Property' 'SetProperty' @([int]15, [int]($wordCount -band (-bnot 8))))
+[void](& $comInvoke $summary 'Persist' 'InvokeMethod' @())
+[void](& $comInvoke $database 'Commit' 'InvokeMethod' @())
+foreach ($com in $summary, $database, $installer) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
+Write-Host "    Requires elevation: word count $wordCount -> $($wordCount -band (-bnot 8))" -ForegroundColor Gray
+
 $MsiSizeMB = [math]::Round((Get-Item $OutputMsi).Length / 1MB, 1)
 
 Write-Host ""

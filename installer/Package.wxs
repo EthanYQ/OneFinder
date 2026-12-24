@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  OneFinder 安装包（单个 MSI，仅为当前用户安装，不需要管理员权限）
+  OneFinder 安装包（单个 MSI，仅为当前用户安装，安装时需要管理员权限）
+
+  - 需要管理员权限的原因：默认目录在 D 盘，升级时 Windows Installer 把旧文件备份到 D:\Config.Msi，
+    没有管理员权限就无法处理这些备份，会反复弹出错误 1926。
+    WiX 的 Scope="perUser" 总是标记为“不需要提升”，由 build.ps1 在生成 MSI 后去掉这个标记。
 
   - 默认安装到 D:\Program Files\OneFinder（没有 D 盘时装到 %LocalAppData%\Programs\OneFinder），
     向导里可以修改；升级时沿用上次的目录。
@@ -52,6 +56,10 @@
     <Launch Condition="Installed OR NOT OLD_MACHINE_INSTALL"
             Message="检测到旧版 OneFinder（为所有用户安装）。请先在“设置 → 应用 → 已安装的应用”中卸载旧版 OneFinder，并关闭 OneNote，然后重新运行本安装程序。" />
 
+    <!-- 有界面时 Windows 会弹出管理员确认；静默安装（/qn）弹不出确认，会以普通权限继续装，所以在这里拦住 -->
+    <Launch Condition="Installed OR Privileged OR UILevel &gt; 2"
+            Message="安装 OneFinder 需要管理员权限。请用管理员身份运行静默安装，或直接双击安装包。" />
+
     <!-- ===== 安装目录：上次的目录 > D:\Program Files\OneFinder > %LocalAppData%\Programs\OneFinder ===== -->
     <Property Id="PREVIOUS_INSTALLFOLDER">
       <RegistrySearch Root="HKCU" Key="Software\OneFinder" Name="InstallDir" Type="raw" />
@@ -59,9 +67,12 @@
     <Property Id="DRIVE_D_EXISTS">
       <DirectorySearch Id="SearchDriveD" Path="D:\" Depth="0" AssignToProperty="yes" />
     </Property>
+    <!-- 向导中选择的目录要传给提升权限后的安装过程，必须标记为 Secure -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <!-- 卸载和修复时也要设置：否则目录退回默认的 %LocalAppData%，实际目录中的文件不会被删除 -->
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderPrevious"
                  Value="[PREVIOUS_INSTALLFOLDER]" Before="CostFinalize" Sequence="first"
-                 Condition="NOT Installed AND PREVIOUS_INSTALLFOLDER" />
+                 Condition="PREVIOUS_INSTALLFOLDER" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderDriveD"
                  Value="D:\Program Files\OneFinder\" After="SetInstallFolderPrevious" Sequence="first"
                  Condition="NOT Installed AND NOT PREVIOUS_INSTALLFOLDER AND DRIVE_D_EXISTS" />

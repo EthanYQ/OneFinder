@@ -20,8 +20,10 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 
 1. 从 [Releases](https://github.com/EthanYQ/OneFinder/releases) 下载最新的 `OneFinder-<版本>.msi`
 2. 关闭 OneNote
-3. 运行 msi，选择界面语言和安装目录。只为当前用户安装，不需要管理员权限
+3. 运行 msi，选择界面语言和安装目录，在弹出的管理员权限确认中选择“是”
 4. 打开 OneNote
+
+> **为什么需要管理员权限？** OneFinder 默认安装到 `D:\Program Files\OneFinder`（没有 D 盘时安装到用户目录）。升级时，Windows 安装服务会把旧文件临时备份到 D 盘的系统目录 `D:\Config.Msi`，没有管理员权限就无法处理这些备份，会反复弹出“错误 1926：无法设置文件安全”。管理员权限只在安装、升级和卸载时使用；OneFinder 只为当前用户安装，平时运行不需要管理员权限。
 
 从旧版（`OneFinderSetup.exe`）升级时，建议在“设置 → 应用 → 已安装的应用”中卸载旧版 OneFinder。从 [OneFinder v2.1.0](https://github.com/EthanYQ/OneFinder/releases/tag/v2.1.0) 开始支持覆盖安装。
 
