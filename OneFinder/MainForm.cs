@@ -534,7 +534,7 @@ namespace OneFinder
                 int row = _resultList.IndexFromPoint(e.Location);
                 if (e.Button == MouseButtons.Left && IsOnExpander(row, e.X)) ToggleExpand(row);
             };
-            _resultList.DoubleClick += ResultList_DoubleClick;
+            _resultList.MouseDoubleClick += ResultList_MouseDoubleClick;
             _resultList.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -610,6 +610,7 @@ namespace OneFinder
                 Dock = DockStyle.Fill,
                 Text = Loc.Get("StatusReady"),
                 AutoSize = false,
+                AutoEllipsis = true, // 窗口太窄时截断，鼠标悬停显示全文
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = ModernColors.TextSecondary,
                 Font = new Font(Loc.GetFontPrimary(), 8.5f),
@@ -657,11 +658,16 @@ namespace OneFinder
             if (_history.Items.Count == 0) return;
 
             _historyMenu?.Dispose();
-            _historyMenu = new ContextMenuStrip { ShowImageMargin = false, Font = _searchBox.Font };
+            _historyMenu = new ContextMenuStrip
+            {
+                ShowImageMargin = false,
+                Font = _searchBox.Font,
+                Renderer = new ToolStripProfessionalRenderer(new HistoryMenuColors()) { RoundedEdges = false },
+            };
             foreach (string query in _history.Items)
             {
-                // 菜单文字里的 & 会被当成快捷键标记；太长的截断显示
-                string text = query.Length > 60 ? query[..60] + "…" : query;
+                // 太长的截断，菜单不超出搜索框的宽度；文字里的 & 会被当成快捷键标记
+                string text = FitMenuText(query, anchor.Width - (int)S(48));
                 _historyMenu.Items.Add(text.Replace("&", "&&"), null, (s, e) =>
                 {
                     _searchBox.Text = query;
@@ -674,9 +680,45 @@ namespace OneFinder
             _historyMenu.Items.Add(new ToolStripSeparator());
             _historyMenu.Items.Add(Loc.Get("ClearHistory"), null, (s, e) => _history.Clear());
 
+            // 每一项都和搜索框同宽，选中条才整齐
+            foreach (ToolStripItem item in _historyMenu.Items)
+            {
+                int height = item.GetPreferredSize(Size.Empty).Height;
+                item.AutoSize = false;
+                item.Size = new Size(anchor.Width - 2, height);
+            }
             _historyMenu.MinimumSize = new Size(anchor.Width, 0);
+            _historyMenu.MaximumSize = new Size(anchor.Width, 0);
             _historyMenu.Show(anchor, new Point(0, anchor.Height));
             _historyMenu.Items[0].Select();
+        }
+
+        private string FitMenuText(string text, int maxWidth)
+        {
+            bool Fits(string t) => TextRenderer.MeasureText(t, _searchBox.Font, Size.Empty, TextFormatFlags.NoPrefix).Width <= maxWidth;
+            if (Fits(text)) return text;
+            int low = 0, high = text.Length;
+            while (low < high)
+            {
+                int mid = (low + high + 1) / 2;
+                if (Fits(text[..mid] + "…")) low = mid;
+                else high = mid - 1;
+            }
+            return text[..low] + "…";
+        }
+
+        /// <summary>历史菜单的配色，与结果列表的选中色一致</summary>
+        private sealed class HistoryMenuColors : ProfessionalColorTable
+        {
+            public HistoryMenuColors() => UseSystemColors = false;
+            public override Color ButtonSelectedHighlight => ModernColors.SelectionBg;
+            public override Color ButtonSelectedGradientBegin => ModernColors.SelectionBg;
+            public override Color ButtonSelectedGradientMiddle => ModernColors.SelectionBg;
+            public override Color ButtonSelectedGradientEnd => ModernColors.SelectionBg;
+            public override Color MenuItemSelected => ModernColors.SelectionBg;
+            public override Color MenuItemBorder => ModernColors.SelectionBg;
+            public override Color MenuBorder => ModernColors.Divider;
+            public override Color ToolStripDropDownBackground => ModernColors.CardBackground;
         }
 
         private void StartSearch()
@@ -1061,6 +1103,7 @@ namespace OneFinder
         private readonly SolidBrush _hintBrush = new(ModernColors.TextHint);
         private readonly SolidBrush _snippetBrush = new(ModernColors.TextSecondary);
         private readonly SolidBrush _highlightBrush = new(ModernColors.Highlight);
+        private readonly SolidBrush _highlightBgBrush = new(ModernColors.HighlightBg);
         private readonly Pen _separatorPen = new(ModernColors.Divider);
 
         /// <summary>
@@ -1091,7 +1134,7 @@ namespace OneFinder
 
             float leftMargin = e.Bounds.Left + S(isSelected ? 16 : 12);
             float contentX = leftMargin + S(44);
-            int snippetWidth = e.Bounds.Width - (int)contentX - (int)S(12);
+            float snippetWidth = e.Bounds.Right - S(12) - contentX;
 
             if (match.IsChild)
             {
@@ -1110,25 +1153,22 @@ namespace OneFinder
                 g.DrawString(Loc.Get("PageIcon"), _iconFont, _hintBrush,
                     new PointF(leftMargin, topMargin - S(1)));
 
-            DrawHighlightedText(g, match.PageName, match.TitleHighlights, _pageNameFont, _pageNameBrush,
-                contentX, topMargin, int.MaxValue);
-
-            var pageNameSize = g.MeasureString(match.PageName, _pageNameFont);
-
-            string matchInfo = match.GetSecondaryInfo();
-            float matchInfoX = contentX + pageNameSize.Width + S(8);
-            if (!string.IsNullOrEmpty(matchInfo))
-            {
-                g.DrawString(matchInfo, _matchInfoFont, _accentBrush,
-                    new PointF(matchInfoX, topMargin + S(2)));
-                matchInfoX += g.MeasureString(matchInfo, _matchInfoFont).Width + S(8);
-            }
-
+            // 第一行：标题、匹配数（或时间）、路径。标题太长时截断标题，匹配数始终可见，路径最多让出四成宽度
+            string info = match.GetSecondaryInfo();
             string path = $"{match.NotebookName} ▸ {match.SectionName}";
+            float right = e.Bounds.Right - S(12);
+            float gap = S(8);
+            float infoWidth = info.Length == 0 ? 0 : MeasureText(g, info, _matchInfoFont) + gap;
+            float pathWidth = Math.Min(MeasureText(g, path, _pathFont), (right - contentX) * 0.4f);
 
-            // 路径始终在行 1 末尾
-            g.DrawString(path, _pathFont, _hintBrush,
-                new PointF(matchInfoX, topMargin + S(3)));
+            float x = contentX;
+            x += gap + DrawHighlightedText(g, match.PageName, match.TitleHighlights, _pageNameFont, _pageNameBrush,
+                x, topMargin, right - contentX - gap - infoWidth - pathWidth);
+            if (info.Length > 0)
+                x += gap + DrawHighlightedText(g, info, Array.Empty<TextRange>(), _matchInfoFont, _accentBrush,
+                    x, topMargin + S(2), right - x);
+            DrawHighlightedText(g, path, Array.Empty<TextRange>(), _pathFont, _hintBrush,
+                x, topMargin + S(3), right - x);
 
             float snippetY = topMargin + S(38);
             float snippetX = contentX;
@@ -1172,56 +1212,75 @@ namespace OneFinder
             g.SmoothingMode = smoothing;
         }
 
-        private const int MaxMeasuredRanges = 32; // GDI+ 一次最多测量 32 个字符范围
+        // 不留边距、计入尾部空格，这样逐段绘制时各段首尾相接
+        private static readonly StringFormat TextFormat = new(StringFormat.GenericTypographic)
+        {
+            FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip | StringFormatFlags.MeasureTrailingSpaces,
+        };
+
+        private static float SegmentWidth(Graphics g, string text, Font font) =>
+            text.Length == 0 ? 0 : g.MeasureString(text, font, PointF.Empty, TextFormat).Width;
+
+        /// <summary>左右各留 1/6 字宽，和 DrawString 的默认边距一致，便于与其他文字对齐</summary>
+        private static float TextPadding(Graphics g, Font font) => font.SizeInPoints * g.DpiY / 72f / 6f;
+
+        private static float MeasureText(Graphics g, string text, Font font) =>
+            SegmentWidth(g, text, font) + 2 * TextPadding(g, font);
 
         /// <summary>
-        /// 画一行文字，超出宽度时截断加省略号；高亮部分用黄底黑字盖在原位置上，字距不变
+        /// 画一行文字，超出宽度时截断加省略号，高亮部分为黄底黑字。返回占用的宽度。
+        /// 逐段绘制，不用 MeasureCharacterRanges：等宽字体遇到中英混排时，它对英文部分返回空区域。
         /// </summary>
-        private void DrawHighlightedText(Graphics g, string text, IReadOnlyList<TextRange> highlights,
-            Font font, Brush brush, float x, float y, int maxWidth)
+        private float DrawHighlightedText(Graphics g, string text, IReadOnlyList<TextRange> highlights,
+            Font font, Brush brush, float x, float y, float maxWidth)
         {
+            float padding = TextPadding(g, font);
+            float available = maxWidth - 2 * padding;
             int kept = text.Length;
-            if (g.MeasureString(text, font).Width > maxWidth)
+            if (SegmentWidth(g, text, font) > available)
             {
                 int low = 0, high = text.Length;
                 while (low < high)
                 {
                     int mid = (low + high + 1) / 2;
-                    if (g.MeasureString(text[..mid] + "...", font).Width <= maxWidth) low = mid;
+                    if (SegmentWidth(g, text[..mid] + "...", font) <= available) low = mid;
                     else high = mid - 1;
                 }
                 kept = low;
                 text = text[..kept] + "...";
             }
 
-            var origin = new PointF(x, y);
-            g.DrawString(text, font, brush, origin);
-
-            var ranges = highlights.Where(r => r.Start < kept).Take(MaxMeasuredRanges)
-                .Select(r => new CharacterRange(r.Start, Math.Min(r.End, kept) - r.Start)).ToArray();
-            if (ranges.Length == 0) return;
-
-            using var format = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces);
-            format.SetMeasurableCharacterRanges(ranges);
-            foreach (var region in g.MeasureCharacterRanges(text, font, new RectangleF(x, y, 100000, 1000), format))
+            float currentX = x + padding;
+            void DrawSegment(int start, int end, bool highlighted)
             {
-                using (region)
-                {
-                    var state = g.Save();
-                    g.IntersectClip(RectangleF.Inflate(region.GetBounds(g), S(1), 0));
-                    g.Clear(ModernColors.HighlightBg);
-                    g.DrawString(text, font, _highlightBrush, origin);
-                    g.Restore(state);
-                }
+                if (end <= start) return;
+                string segment = text[start..end];
+                float width = SegmentWidth(g, segment, font);
+                if (highlighted)
+                    g.FillRectangle(_highlightBgBrush, currentX, y, width, font.GetHeight(g));
+                g.DrawString(segment, font, highlighted ? _highlightBrush : brush, new PointF(currentX, y), TextFormat);
+                currentX += width;
             }
+
+            int position = 0;
+            foreach (var range in highlights)
+            {
+                if (range.Start >= kept) break;
+                DrawSegment(position, range.Start, highlighted: false);
+                position = Math.Min(range.End, kept);
+                DrawSegment(range.Start, position, highlighted: true);
+            }
+            DrawSegment(position, text.Length, highlighted: false);
+            return currentX + padding - x;
         }
 
         // Navigation
         // 双击：OneNote 最小化时恢复它的窗口但不抢焦点；未最小化时行为不变
-        private void ResultList_DoubleClick(object? sender, EventArgs e)
+        private void ResultList_MouseDoubleClick(object? sender, MouseEventArgs e)
         {
-            // 在箭头上连续点击只是展开 / 收起
-            if (IsOnExpander(_resultList.SelectedIndex, _resultList.PointToClient(Cursor.Position).X)) return;
+            // 在箭头上连续点击只是展开 / 收起；点在空白处不跳转
+            int row = _resultList.IndexFromPoint(e.Location);
+            if (e.Button != MouseButtons.Left || row < 0 || IsOnExpander(row, e.X)) return;
             NavigateToSelected(keepFocus: false, restoreQuietly: true);
         }
 

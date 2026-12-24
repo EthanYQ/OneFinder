@@ -23,7 +23,7 @@
 
   <!-- MainForm — 搜索控件 -->
   <data name="SearchPlaceholder" xml:space="preserve">
-    <value>输入搜索关键词…（空格分隔多个词，↑ 最近搜索）</value>
+    <value>关键词，可用空格分隔（↑ 最近搜索）</value>
   </data>
   <data name="SearchButton" xml:space="preserve">
     <value>搜索</value>
