@@ -5,7 +5,7 @@
 A lightweight OneNote add-in that performs full-text search by traversing all pages across all notebooks, without relying on the Windows Search index, to avoid search omissions caused by unindexed content.
 
 <img src="UI-2.png" width="300" alt="OneFinder 界面预览">
-<img width="496" height="499" alt="image" src="https://github.com/user-attachments/assets/3d9d6492-52dd-41a0-8cb5-31b4fb3e3812" />
+<img width="496" height="499" alt="OneFinder 界面预览" src="https://github.com/user-attachments/assets/0c78c2f1-0881-4624-8836-e165ee62f55f" />
 
 
 ## 安装
