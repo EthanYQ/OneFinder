@@ -132,10 +132,10 @@
     <value>just now</value>
   </data>
   <data name="TimeMinutesAgo" xml:space="preserve">
-    <value>{0} minutes ago</value>
+    <value>{0} min ago</value>
   </data>
   <data name="TimeHoursAgo" xml:space="preserve">
-    <value>{0} hours ago</value>
+    <value>{0} h ago</value>
   </data>
   <data name="TimeYesterday" xml:space="preserve">
     <value>Yesterday {0}</value>

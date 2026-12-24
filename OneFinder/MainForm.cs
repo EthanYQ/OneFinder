@@ -662,7 +662,7 @@ namespace OneFinder
             {
                 ShowImageMargin = false,
                 Font = _searchBox.Font,
-                Renderer = new ToolStripProfessionalRenderer(new HistoryMenuColors()) { RoundedEdges = false },
+                Renderer = new HistoryMenuRenderer(),
             };
             foreach (string query in _history.Items)
             {
@@ -707,18 +707,23 @@ namespace OneFinder
             return text[..low] + "…";
         }
 
-        /// <summary>历史菜单的配色，与结果列表的选中色一致</summary>
-        private sealed class HistoryMenuColors : ProfessionalColorTable
+        /// <summary>历史菜单的外观：选中色与结果列表一致</summary>
+        private sealed class HistoryMenuRenderer : ToolStripProfessionalRenderer
         {
-            public HistoryMenuColors() => UseSystemColors = false;
-            public override Color ButtonSelectedHighlight => ModernColors.SelectionBg;
-            public override Color ButtonSelectedGradientBegin => ModernColors.SelectionBg;
-            public override Color ButtonSelectedGradientMiddle => ModernColors.SelectionBg;
-            public override Color ButtonSelectedGradientEnd => ModernColors.SelectionBg;
-            public override Color MenuItemSelected => ModernColors.SelectionBg;
-            public override Color MenuItemBorder => ModernColors.SelectionBg;
-            public override Color MenuBorder => ModernColors.Divider;
-            public override Color ToolStripDropDownBackground => ModernColors.CardBackground;
+            public HistoryMenuRenderer() : base(new Colors()) => RoundedEdges = false;
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                if (!e.Item.Selected) return;
+                using var brush = new SolidBrush(ModernColors.SelectionBg);
+                e.Graphics.FillRectangle(brush, new Rectangle(Point.Empty, e.Item.Size));
+            }
+
+            private sealed class Colors : ProfessionalColorTable
+            {
+                public override Color MenuBorder => ModernColors.Divider;
+                public override Color ToolStripDropDownBackground => ModernColors.CardBackground;
+            }
         }
 
         private void StartSearch()
