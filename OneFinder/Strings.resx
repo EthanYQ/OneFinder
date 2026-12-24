@@ -109,9 +109,6 @@
   </data>
 
   <!-- MainForm — 字体 -->
-  <data name="FontConsole" xml:space="preserve">
-    <value>Consolas</value>
-  </data>
   <data name="FontEmoji" xml:space="preserve">
     <value>Segoe UI Emoji</value>
   </data>
@@ -155,6 +152,12 @@
   <!-- OneNoteService — 匹配信息 -->
   <data name="ClearHistory" xml:space="preserve">
     <value>清除搜索历史</value>
+  </data>
+  <data name="ShowMore" xml:space="preserve">
+    <value>还有 {0} 处匹配</value>
+  </data>
+  <data name="ShowLess" xml:space="preserve">
+    <value>收起</value>
   </data>
   <data name="MatchCount" xml:space="preserve">
     <value>{0} 处匹配</value>

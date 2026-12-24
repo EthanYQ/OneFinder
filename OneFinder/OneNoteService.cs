@@ -47,10 +47,25 @@ namespace OneFinder
 
         /// <summary>产生这个结果的搜索条件，用于生成片段和高亮</summary>
         public SearchQuery? Query { get; init; }
+
+        /// <summary>结果列表先直接显示的匹配数，其余的在“还有 N 处”里展开</summary>
+        private const int PreviewMatches = 3;
+
+        /// <summary>收起时显示的匹配数。只多出一处时直接显示：“还有 1 处”同样要占一行</summary>
+        public int CollapsedMatches => Hits.Count <= PreviewMatches + 1 ? Hits.Count : PreviewMatches;
+
+        public bool CanExpand => Hits.Count > CollapsedMatches;
+
+        /// <summary>结果列表中是否已展开全部匹配</summary>
+        public bool Expanded { get; set; }
+
+        /// <summary>这个页面当前在列表中占的行数：每处匹配一行，能展开时另有一行“还有 N 处 / 收起”</summary>
+        public int RowCount => (Expanded ? Hits.Count : CollapsedMatches) + (CanExpand ? 1 : 0);
     }
 
     /// <summary>
-    /// 结果列表中的一行：页面行，或展开后的子行（该页面的其余匹配）
+    /// 结果列表中的一行。页面的第一行含标题和第一处匹配，其余匹配各占一行，
+    /// 匹配较多的页面最后还有一行“还有 N 处 / 收起”。
     /// </summary>
     public class MatchResult
     {
@@ -59,7 +74,14 @@ namespace OneFinder
         public string PageName     { get; set; } = string.Empty;
         public string PageId       { get; set; } = string.Empty;
 
+        /// <summary>匹配所在的整段文字；最近修改列表为空</summary>
+        public string Text { get; init; } = string.Empty;
+
+        /// <summary>显示的片段：搜索结果在绘制时按 SnippetWidth 从 Text 截取，最近修改列表为预览</summary>
         public string Snippet { get; set; } = string.Empty;
+
+        /// <summary>截取片段时的可用宽度；-1 表示还没有截取</summary>
+        public int SnippetWidth { get; set; } = -1;
 
         /// <summary>片段中的高亮范围；为空表示不高亮（如最近修改列表的预览）</summary>
         public IReadOnlyList<TextRange> Highlights { get; set; } = Array.Empty<TextRange>();
@@ -75,15 +97,21 @@ namespace OneFinder
         /// <summary>页面在结果中的序号，同一页面的各行底色一致</summary>
         public int PageOrdinal { get; set; }
 
-        /// <summary>展开后显示的子行</summary>
-        public bool IsChild { get; set; }
+        /// <summary>在所属页面的各行中的序号，0 为页面的第一行</summary>
+        public int RowInPage { get; init; }
 
-        public bool Expanded { get; set; }
+        /// <summary>“还有 N 处 / 收起”这一行</summary>
+        public bool IsMore { get; init; }
+
+        /// <summary>不是页面的第一行</summary>
+        public bool IsChild => RowInPage > 0;
+
+        public bool Expanded => Page?.Expanded ?? false;
 
         public int TotalMatches => Page?.Hits.Count ?? 0;
 
-        /// <summary>页面行，且有不止一处匹配</summary>
-        public bool CanExpand => !IsChild && TotalMatches > 1;
+        /// <summary>页面的第一行，且有没显示出来的匹配（或已展开）</summary>
+        public bool CanExpand => !IsChild && Page is { CanExpand: true };
 
         /// <summary>
         /// 页面最后修改时间（用于"最近修改"列表显示；搜索匹配为 DateTime.MinValue）

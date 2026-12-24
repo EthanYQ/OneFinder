@@ -32,7 +32,7 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 ## 使用
 
 1. 在 OneNote 的“开始”选项卡中找到 OneFinder，点击“全文搜索”
-2. 输入关键词，停止输入后自动搜索（也可以按 Enter 或点击“搜索”），标题命中的页面排在最前，其余按最近修改排序。每个页面一行，有多处匹配时点行首箭头展开。
+2. 输入关键词，停止输入后自动搜索（也可以按 Enter 或点击“搜索”），标题命中的页面排在最前，其余按最近修改排序。每个页面直接显示前几处匹配，点“还有 N 处匹配”展开其余的。
 3. 双击结果跳转到对应页面。
 
 搜索框为空时点击搜索（或首次打开时），会列出最近修改的页面。
@@ -44,7 +44,8 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 | ↓（在搜索框中）       | 进入结果列表                                       |
 | ↑（搜索框为空时）     | 列出最近的 20 条搜索                               |
 | → / ←（在结果列表中） | 展开 / 收起页面的其余匹配                          |
-| Enter（在结果列表中） | 跳转到选中的页面，焦点留在 OneFinder，可以继续浏览 |
+| Ctrl+↓ / Ctrl+↑       | 跳到下一个 / 上一个页面                            |
+| Enter（在结果列表中） | 跳转到选中的匹配，焦点留在 OneFinder，可以继续浏览 |
 | Ctrl+Enter            | 跳转并切换到 OneNote                               |
 | Ctrl+F                | 回到搜索框                                         |
 | Esc                   | 依次为：取消搜索 → 清空搜索框 → 关闭窗口           |
