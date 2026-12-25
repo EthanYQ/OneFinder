@@ -53,7 +53,7 @@
     <value>Searching… scanned {0}/{1} pages, found {2} pages, {3} matches</value>
   </data>
   <data name="StatusSkippedLocked" xml:space="preserve">
-    <value> ({0} locked sections not searched — unlock them in OneNote)</value>
+    <value> (skipped {0} locked sections)</value>
   </data>
   <data name="StatusSkippedFailed" xml:space="preserve">
     <value> ({0} pages could not be read)</value>
@@ -86,7 +86,7 @@
     <value>No pages found for "{0}"</value>
   </data>
   <data name="StatusResultsFound" xml:space="preserve">
-    <value>Found {0} pages, {1} matches — double-click to open</value>
+    <value>{0} pages, {1} matches</value>
   </data>
 
   <!-- MainForm — Error Messages -->
@@ -155,5 +155,13 @@
   </data>
   <data name="ShowLess" xml:space="preserve">
     <value>Show fewer</value>
+  </data>
+
+  <!-- UpdateLink -->
+  <data name="UpdateLink" xml:space="preserve">
+    <value>New features</value>
+  </data>
+  <data name="UpdateOpenFailed" xml:space="preserve">
+    <value>Could not open the browser. Please visit {0}</value>
   </data>
 </root>

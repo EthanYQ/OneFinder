@@ -129,7 +129,7 @@ namespace OneFinder
                 ListenForOneNoteShutdown();
             };
 
-            this.Shown += (s, e) => { ForceActivate(); StartWhenOneNoteReady(); };
+            this.Shown += (s, e) => { ForceActivate(); StartWhenOneNoteReady(); RefreshUpdateLink(); };
 
             // 预览加载刷新限流定时器
             _previewRefreshTimer.Tick += (s, e) =>
@@ -701,6 +701,7 @@ namespace OneFinder
                 return;
             }
 
+            HideUpdateLinkToday();
             _cts?.Cancel();
             _cts?.Dispose();
             _cts = new CancellationTokenSource();
@@ -1665,6 +1666,10 @@ namespace OneFinder
                 {
                     OneNoteService.Log($"[Warmup] stopped: {ex.Message}");
                 }
+
+                // 启动和预热都结束了，才开始找空闲时间检测新版本
+                if (token.IsCancellationRequested) return;
+                try { BeginInvoke(StartUpdateChecks); } catch (InvalidOperationException) { }
             });
         }
 
