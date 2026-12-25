@@ -47,10 +47,10 @@
     <value>正在搜索… 已扫描 {0}/{1} 页，找到 {2} 个页面、{3} 处匹配</value>
   </data>
   <data name="StatusSkippedLocked" xml:space="preserve">
-    <value>（{0} 个加密分区未解锁，未搜索）</value>
+    <value> (跳过 {0} 个加密分区)</value>
   </data>
   <data name="StatusSkippedFailed" xml:space="preserve">
-    <value>（{0} 个页面读取失败）</value>
+    <value> ({0} 个页面读取失败)</value>
   </data>
   <data name="StatusStartingOneNote" xml:space="preserve">
     <value>正在启动 OneNote…</value>
@@ -80,7 +80,7 @@
     <value>未找到包含「{0}」的页面</value>
   </data>
   <data name="StatusResultsFound" xml:space="preserve">
-    <value>找到 {0} 个页面，共 {1} 处匹配 — 双击打开</value>
+    <value>{0} 个页面，共 {1} 处匹配</value>
   </data>
 
   <!-- MainForm — 错误消息 -->
@@ -149,5 +149,13 @@
   </data>
   <data name="ShowLess" xml:space="preserve">
     <value>收起</value>
+  </data>
+
+  <!-- UpdateLink -->
+  <data name="UpdateLink" xml:space="preserve">
+    <value>功能更新</value>
+  </data>
+  <data name="UpdateOpenFailed" xml:space="preserve">
+    <value>无法打开浏览器，请手动访问 {0}</value>
   </data>
 </root>
