@@ -2,6 +2,8 @@ OneFinder/obj/
 OneFinder/bin/
 OneFinder.AddIn/obj/
 OneFinder.AddIn/bin/
+OneFinder.SetupHelper/obj/
+OneFinder.SetupHelper/bin/
 installer/*.msi
 installer/*.wixpdb
 installer/*.wixobj

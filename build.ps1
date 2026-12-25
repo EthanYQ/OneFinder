@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Steps:
-      1. msbuild        - Build OneFinder.AddIn (.NET 4.8 COM DLL loaded by OneNote)
+      1. msbuild        - Build OneFinder.AddIn (.NET 4.8 COM DLL loaded by OneNote) and the setup helper
       2. dotnet publish - Publish the .NET 8 main app
       3. wix build      - Package EXE + DLL + registry into a single per-user MSI
 
@@ -34,6 +34,7 @@ $ErrorActionPreference = "Stop"
 $Root         = $PSScriptRoot
 $AppProject   = Join-Path $Root "OneFinder\OneFinder.csproj"
 $AddinProject = Join-Path $Root "OneFinder.AddIn\OneFinder.AddIn.csproj"
+$HelperProject = Join-Path $Root "OneFinder.SetupHelper\OneFinder.SetupHelper.csproj"
 $WxsFile      = Join-Path $Root "installer\Package.wxs"
 $PublishDir   = Join-Path $Root "OneFinder\bin\$Configuration\net8.0-windows\win-x64\publish\"
 $AddinDir     = Join-Path $Root "OneFinder.AddIn\bin\$Configuration\net48\"
@@ -101,6 +102,12 @@ if (-not (Test-Path $AddinDll)) {
 $AddinAssemblyVersion = [System.Reflection.AssemblyName]::GetAssemblyName($AddinDll).Version.ToString()
 Write-Host "    DLL: $AddinDll (assembly $AddinAssemblyVersion)" -ForegroundColor Gray
 
+# Setup helper (.NET Framework 4.8, runs only inside the MSI)
+& $MSBuild $HelperProject /restore /p:Configuration=$Configuration /p:Platform=AnyCPU /p:FileVersion=$FileVersion /v:minimal /nologo
+if ($LASTEXITCODE -ne 0) { Write-Error "Setup helper build failed"; exit 1 }
+$HelperExe = Join-Path $Root "OneFinder.SetupHelper\bin\$Configuration\net48\OneFinder.SetupHelper.exe"
+if (-not (Test-Path $HelperExe)) { Write-Error "Setup helper not found: $HelperExe"; exit 1 }
+
 # Step 2: Publish .NET 8 main app
 Write-Host ""
 Write-Host ">>> [2/3] Publishing OneFinder (.NET 8, win-x64)..." -ForegroundColor Cyan
@@ -135,6 +142,7 @@ wix build $WxsFile `
     -d "AddinAssemblyVersion=$AddinAssemblyVersion" `
     -d "PublishDir=$PublishDir" `
     -d "AddinDir=$AddinDir" `
+    -d "HelperExe=$HelperExe" `
     -ext WixToolset.UI.wixext `
     -ext WixToolset.Netfx.wixext `
     -ext WixToolset.Util.wixext `

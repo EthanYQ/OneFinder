@@ -60,6 +60,25 @@
     <Launch Condition="Installed OR Privileged OR UILevel &gt; 2"
             Message="安装 OneFinder 需要管理员权限。请用管理员身份运行静默安装，或直接双击安装包。" />
 
+    <!--
+      安装前关闭 OneFinder 和加载项进程（OneFinder.SetupHelper），避免文件被占用。
+      必须在 InstallValidate 之前：Windows Installer 在这一步检查占用并弹出“使用中的文件”。
+      升级时旧版本的卸载由新版本触发，不用再关一次。
+    -->
+    <Binary Id="SetupHelper" SourceFile="$(var.HelperExe)" />
+    <CustomAction Id="CloseOneFinder" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="OneFinder 6B29FC40-CA47-1067-B31D-00DD010662DA" />
+    <InstallExecuteSequence>
+      <Custom Action="CloseOneFinder" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!-- 不要求重启：文件仍被占用时，Windows Installer 会移开旧文件、放好新文件，重新打开 OneNote 即可 -->
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <!-- 不创建系统还原点：创建时要等约 10 秒，期间进度窗口没有任何提示 -->
+    <Property Id="MSIFASTINSTALL" Value="1" />
+    <!-- 自动写安装日志 %TEMP%\MSI*.LOG，出问题时可以直接查 -->
+    <Property Id="MsiLogging" Value="voicewarmup" />
+
     <!-- ===== 安装目录：上次的目录 > D:\Program Files\OneFinder > %LocalAppData%\Programs\OneFinder ===== -->
     <Property Id="PREVIOUS_INSTALLFOLDER">
       <RegistrySearch Root="HKCU" Key="Software\OneFinder" Name="InstallDir" Type="raw" />

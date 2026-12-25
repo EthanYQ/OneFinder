@@ -7,6 +7,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OneFinder", "OneFinder\OneF
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OneFinder.AddIn", "OneFinder.AddIn\OneFinder.AddIn.csproj", "{B033795E-13C1-401E-B436-FE923D78EC9C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OneFinder.SetupHelper", "OneFinder.SetupHelper\OneFinder.SetupHelper.csproj", "{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -41,6 +43,18 @@ Global
 		{B033795E-13C1-401E-B436-FE923D78EC9C}.Release|Any CPU.Build.0 = Release|AnyCPU
 		{B033795E-13C1-401E-B436-FE923D78EC9C}.Release|x86.ActiveCfg = Release|AnyCPU
 		{B033795E-13C1-401E-B436-FE923D78EC9C}.Release|x86.Build.0 = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|x64.ActiveCfg = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|x64.Build.0 = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|Any CPU.ActiveCfg = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|Any CPU.Build.0 = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|x86.ActiveCfg = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Debug|x86.Build.0 = Debug|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|x64.ActiveCfg = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|x64.Build.0 = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|Any CPU.ActiveCfg = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|Any CPU.Build.0 = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|x86.ActiveCfg = Release|AnyCPU
+		{5D0C5F0B-6B0E-4E0B-9E55-2B7C7E0B3A41}.Release|x86.Build.0 = Release|AnyCPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
