@@ -7,7 +7,7 @@ using System.Windows.Forms;
 namespace OneFinder
 {
     /// <summary>
-    /// 有新版本时，状态栏右侧显示带下划线的“功能更新”，点击打开 GitHub 的最新版本；开始搜索后当天不再显示。
+    /// 有新版本时，状态栏右侧显示带下划线的“有新功能”，点击打开 GitHub 的最新版本；开始搜索后当天不再显示。
     /// 启动时只看上次记下的结果；联网要等缓存预热结束、用户也没在操作 OneFinder，不占用启动和搜索的时间。
     /// </summary>
     public partial class MainForm : IMessageFilter

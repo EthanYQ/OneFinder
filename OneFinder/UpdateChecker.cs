@@ -52,7 +52,7 @@ namespace OneFinder
 
         private DateOnly Today => DateOnly.FromDateTime(_now());
 
-        /// <summary>该显示“功能更新”：已知的最新版本高出 5 个中版本或换了大版本，而且今天还没搜索过</summary>
+        /// <summary>该显示“有新功能”：已知的最新版本高出 5 个中版本或换了大版本，而且今天还没搜索过</summary>
         public bool ShouldShow
         {
             get
