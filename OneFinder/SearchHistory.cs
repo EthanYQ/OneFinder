@@ -46,6 +46,11 @@ namespace OneFinder
             Save();
         }
 
+        public void Remove(string query)
+        {
+            if (_items.Remove(query)) Save();
+        }
+
         public void Clear()
         {
             _items.Clear();

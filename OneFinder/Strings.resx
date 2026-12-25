@@ -104,14 +104,8 @@
   <data name="LoadingPreview" xml:space="preserve">
     <value>正在加载预览…</value>
   </data>
-  <data name="PageIcon" xml:space="preserve">
-    <value>📄</value>
-  </data>
 
   <!-- MainForm — 字体 -->
-  <data name="FontEmoji" xml:space="preserve">
-    <value>Segoe UI Emoji</value>
-  </data>
 
   <!-- OneNoteService — 回退名称 -->
   <data name="UnnamedNotebook" xml:space="preserve">
@@ -151,15 +145,15 @@
 
   <!-- OneNoteService — 匹配信息 -->
   <data name="ClearHistory" xml:space="preserve">
-    <value>清除搜索历史</value>
+    <value>全部清除</value>
+  </data>
+  <data name="HistoryTitle" xml:space="preserve">
+    <value>最近搜索</value>
   </data>
   <data name="ShowMore" xml:space="preserve">
     <value>还有 {0} 处匹配</value>
   </data>
   <data name="ShowLess" xml:space="preserve">
     <value>收起</value>
-  </data>
-  <data name="MatchCount" xml:space="preserve">
-    <value>{0} 处匹配</value>
   </data>
 </root>

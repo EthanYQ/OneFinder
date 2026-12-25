@@ -94,9 +94,6 @@ namespace OneFinder
         /// <summary>来源页面；最近修改列表为 null</summary>
         public PageResult? Page { get; set; }
 
-        /// <summary>页面在结果中的序号，同一页面的各行底色一致</summary>
-        public int PageOrdinal { get; set; }
-
         /// <summary>在所属页面的各行中的序号，0 为页面的第一行</summary>
         public int RowInPage { get; init; }
 
@@ -113,20 +110,17 @@ namespace OneFinder
         /// <summary>页面的第一行，且有没显示出来的匹配（或已展开）</summary>
         public bool CanExpand => !IsChild && Page is { CanExpand: true };
 
+        /// <summary>只有标题命中：关键词已在标题里高亮，不再把标题当作片段重复一遍</summary>
+        public bool IsTitleOnly => TotalMatches == 1 && Text == PageName;
+
         /// <summary>
         /// 页面最后修改时间（用于"最近修改"列表显示；搜索匹配为 DateTime.MinValue）
         /// </summary>
         public DateTime LastModifiedTime { get; set; }
 
-        /// <summary>
-        /// 获取用于列表显示的辅助信息：搜索结果显示匹配数，最近修改列表显示相对时间
-        /// </summary>
-        public string GetSecondaryInfo()
-        {
-            if (LastModifiedTime != DateTime.MinValue)
-                return FormatRelativeTime(LastModifiedTime);
-            return TotalMatches > 1 ? Loc.Fmt("MatchCount", TotalMatches) : "";
-        }
+        /// <summary>标题行右侧的辅助信息：最近修改列表显示相对时间，搜索结果没有</summary>
+        public string GetSecondaryInfo() =>
+            LastModifiedTime == DateTime.MinValue ? "" : FormatRelativeTime(LastModifiedTime);
 
         public static string FormatRelativeTime(DateTime time)
         {

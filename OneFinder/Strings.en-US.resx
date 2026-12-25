@@ -104,14 +104,8 @@
   <data name="LoadingPreview" xml:space="preserve">
     <value>Loading preview…</value>
   </data>
-  <data name="PageIcon" xml:space="preserve">
-    <value>📄</value>
-  </data>
 
   <!-- MainForm — Fonts -->
-  <data name="FontEmoji" xml:space="preserve">
-    <value>Segoe UI Emoji</value>
-  </data>
 
   <!-- OneNoteService — Fallback Names -->
   <data name="UnnamedNotebook" xml:space="preserve">
@@ -151,15 +145,15 @@
 
   <!-- OneNoteService — Match Info -->
   <data name="ClearHistory" xml:space="preserve">
-    <value>Clear search history</value>
+    <value>Clear all</value>
+  </data>
+  <data name="HistoryTitle" xml:space="preserve">
+    <value>Recent searches</value>
   </data>
   <data name="ShowMore" xml:space="preserve">
     <value>{0} more matches</value>
   </data>
   <data name="ShowLess" xml:space="preserve">
     <value>Show fewer</value>
-  </data>
-  <data name="MatchCount" xml:space="preserve">
-    <value>{0} matches</value>
   </data>
 </root>
