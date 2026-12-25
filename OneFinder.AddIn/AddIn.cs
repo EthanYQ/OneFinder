@@ -180,7 +180,7 @@ namespace OneFinder.AddIn
                             ?.GetValue("Language") as string;
                     }
                     if (!string.IsNullOrEmpty(langValue))
-                        language = langValue;
+                        language = langValue!;
                 }
                 catch (Exception ex)
                 {
