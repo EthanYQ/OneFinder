@@ -19,9 +19,9 @@ A lightweight OneNote add-in that performs full-text search by traversing all pa
 步骤：
 
 1. 从 [Releases](https://github.com/EthanYQ/OneFinder/releases) 下载最新的 `OneFinder-<版本>.msi`
-2. 关闭 OneNote
-3. 运行 msi，选择界面语言和安装目录，在弹出的管理员权限确认中选择“是”。正在运行的 OneFinder 会自动关闭
-4. 打开 OneNote。不需要重启电脑
+2. 运行 msi，选择界面语言和安装目录，在弹出的管理员权限确认中选择“是”。正在运行的 OneFinder 会自动关闭
+
+不用关闭 OneNote，也不用重启电脑：装好后直接点 OneNote 里的按钮就能用。只有卸载后没有重新打开过 OneNote、又马上重装时，安装程序会自动关闭并重新打开 OneNote。
 
 安装日志自动保存在 `%TEMP%\MSI*.LOG`，安装出问题时可以附上最新的一份。
 

@@ -30,8 +30,10 @@
 
     <SummaryInformation Description="OneFinder - OneNote 全文搜索" />
     <!-- 同版本号的新构建也按升级处理（开发期间反复安装同一版本时不会出现两份） -->
+    <!-- 旧版本的卸载和新版本的安装在同一个事务里：安装失败或中途取消时恢复旧版本 -->
     <MajorUpgrade DowngradeErrorMessage="已经安装了更新版本的 OneFinder。"
-                  AllowSameVersionUpgrades="yes" />
+                  AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- 需要 .NET 8 桌面运行时（x64）或更高版本 -->
@@ -61,18 +63,33 @@
             Message="安装 OneFinder 需要管理员权限。请用管理员身份运行静默安装，或直接双击安装包。" />
 
     <!--
-      安装前关闭 OneFinder 和加载项进程（OneFinder.SetupHelper），避免文件被占用。
-      必须在 InstallValidate 之前：Windows Installer 在这一步检查占用并弹出“使用中的文件”。
-      升级时旧版本的卸载由新版本触发，不用再关一次。
+      开着 OneNote 也能安装，按钮照常可用（OneFinder.SetupHelper，原因见它的 Program.cs）：
+      - 安装前关闭 OneFinder，必须在 InstallValidate 之前（这一步检查文件占用）；
+      - 升级时不动 OneNote 正在用的加载项，只把它占用的 DLL 改名让开；首次安装后让 OneNote 当场连上加载项；
+      - 加载项在这次 OneNote 运行中已经断开过时，装好后重启 OneNote。
+      升级时旧版本的卸载由新版本触发（UPGRADINGPRODUCTCODE），不用再做一遍。
     -->
+    <?define HelperArgs=OneFinder 6B29FC40-CA47-1067-B31D-00DD010662DA OneFinder.AddIn?>
     <Binary Id="SetupHelper" SourceFile="$(var.HelperExe)" />
-    <CustomAction Id="CloseOneFinder" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
-                  ExeCommand="OneFinder 6B29FC40-CA47-1067-B31D-00DD010662DA" />
+    <CustomAction Id="PrepareInstall" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="prepare $(var.HelperArgs)" />
+    <CustomAction Id="PrepareRemove" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="remove $(var.HelperArgs)" />
+    <CustomAction Id="FinishInstall" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="finish $(var.HelperArgs)" />
+    <CustomAction Id="FinishCancelled" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="finish $(var.HelperArgs)" />
+    <CustomAction Id="FinishFailed" BinaryRef="SetupHelper" Execute="immediate" Return="ignore"
+                  ExeCommand="finish $(var.HelperArgs)" />
     <InstallExecuteSequence>
-      <Custom Action="CloseOneFinder" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="PrepareInstall" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE AND NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="PrepareRemove" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE AND REMOVE=&quot;ALL&quot;" />
+      <Custom Action="FinishInstall" After="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="FinishCancelled" OnExit="cancel" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="FinishFailed" OnExit="error" Condition="NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
-    <!-- 不要求重启：文件仍被占用时，Windows Installer 会移开旧文件、放好新文件，重新打开 OneNote 即可 -->
+    <!-- 不要求重启电脑：万一还有文件被占用，Windows Installer 会移开旧文件、放好新文件 -->
     <Property Id="REBOOT" Value="ReallySuppress" />
     <!-- 不创建系统还原点：创建时要等约 10 秒，期间进度窗口没有任何提示 -->
     <Property Id="MSIFASTINSTALL" Value="1" />
@@ -314,6 +331,7 @@
       <RemoveRegistryKey Root="HKCU" Key="Software\OneFinder" Action="removeOnUninstall" />
       <RemoveFile Id="RemoveAppLog" Directory="TempFolder" Name="OneFinder.log" On="uninstall" />
       <RemoveFile Id="RemoveAddinLog" Directory="TempFolder" Name="OneFinder.AddIn.log" On="uninstall" />
+      <RemoveFile Id="RemoveSetupLog" Directory="TempFolder" Name="OneFinder.Setup.log" On="uninstall" />
       <RegistryValue Root="HKCU" Key="Software\OneFinder\Components" Name="CleanupUserData"
                      Type="integer" Value="1" KeyPath="yes" />
     </Component>

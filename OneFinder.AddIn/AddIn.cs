@@ -25,6 +25,18 @@ namespace OneFinder.AddIn
 
         private static string GetInstallDir()
         {
+            // 安装包写下的目录优先：升级时换了安装目录，OneNote 里正在运行的旧加载项也能打开新版
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\OneFinder"))
+                    if (key?.GetValue("InstallDir") is string dir && File.Exists(Path.Combine(dir, "OneFinder.exe")))
+                        return dir;
+            }
+            catch (Exception ex)
+            {
+                Log($"GetInstallDir (registry): {ex.Message}");
+            }
+
             try
             {
                 var codeBase = Assembly.GetExecutingAssembly().CodeBase;
