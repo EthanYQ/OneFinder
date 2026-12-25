@@ -45,12 +45,11 @@ namespace OneFinder
             public int normalLeft, normalTop, normalRight, normalBottom;
         }
 
-        // Color Scheme
+        // 配色规范见 specs/colors.md：黄色只用于搜索匹配词和标志
         public static class ModernColors
         {
             public static readonly Color Primary = Color.FromArgb(128, 57, 123);
             public static readonly Color PrimaryDark = Color.FromArgb(102, 45, 98);
-            public static readonly Color Accent = Color.FromArgb(185, 85, 211);
             public static readonly Color Background = Color.FromArgb(246, 246, 246);
             public static readonly Color CardBackground = Color.White;
             public static readonly Color TextPrimary = Color.FromArgb(33, 33, 33);
@@ -67,7 +66,7 @@ namespace OneFinder
 
         private ModernTextBox   _searchBox    = null!;
         private ModernButton    _searchButton = null!;
-        private Label           _pinButton    = null!;
+        private PinButton       _pinButton    = null!;
         private CheckBox        _currentNotebookOnly = null!;
         private SmoothListView  _resultList   = null!;
         private Label           _statusLabel  = null!;
@@ -350,36 +349,16 @@ namespace OneFinder
                 BackColor = Color.Transparent
             };
 
-            // Title Bar
-            var titlePanel = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 60,
-                BackColor = Color.Transparent
-            };
-
-            var titleLabel = new Label
-            {
-                Text = Loc.Get("TitleLabel"),
-                Font = new Font(Loc.GetFontPrimary(), 18f, FontStyle.Bold),
-                ForeColor = ModernColors.Primary,
-                AutoSize = true,
-                Location = new Point(0, 1)
-            };
-
-
-            titlePanel.Controls.Add(titleLabel);
+            _titleBar = new TitleBar();
 
             // Pin / Always-on-Top button
-            _pinButton = new Label
+            _pinButton = new PinButton
             {
-                Text = Loc.Get("PinEmoji"),
+                Text = Glyphs.Pin,
                 AutoSize = false,
-                Size = new Size(48, 50),
                 TextAlign = ContentAlignment.MiddleCenter,
-                BackColor = Color.Transparent,
-                ForeColor = ModernColors.TextSecondary,
-                Font = new Font("Segoe UI Emoji", 12f),
+                BackColor = ModernColors.Primary,
+                Font = _pinFont,
                 Cursor = Cursors.Hand,
                 Margin = new Padding(0),
                 Padding = new Padding(0),
@@ -390,29 +369,16 @@ namespace OneFinder
                 UpdatePinButtonState();
                 SaveWindowSettings();
             };
-            _pinButton.MouseEnter += (s, e) =>
-            {
-                if (!this.TopMost)
-                    _pinButton.ForeColor = ModernColors.Primary;
-            };
-            _pinButton.MouseLeave += (s, e) =>
-            {
-                if (!this.TopMost)
-                    _pinButton.ForeColor = ModernColors.TextSecondary;
-            };
+            _pinButton.MouseEnter += (s, e) => _pinButton.BackColor = TitleBar.Mix(ModernColors.Primary, Color.White, 0.15f);
+            _pinButton.MouseLeave += (s, e) => _pinButton.BackColor = ModernColors.Primary;
 
             var pinToolTip = new ToolTip();
             pinToolTip.SetToolTip(_pinButton, Loc.Get("PinTooltip"));
 
-            // 在 Layout 时正确定位按钮到 titlePanel 右侧
-            titlePanel.Layout += (s, e) =>
-            {
-                _pinButton.Location = new Point(
-                    titlePanel.Width - _pinButton.Width - 16,
-                    (titlePanel.Height - _pinButton.Height) / 2);
-            };
-
-            titlePanel.Controls.Add(_pinButton);
+            // 图钉紧挨着窗口按钮，和它们一样大
+            _titleBar.Layout += (s, e) => _pinButton.Bounds = new Rectangle(
+                _titleBar.ButtonsLeft - _titleBar.ButtonWidth, 0, _titleBar.ButtonWidth, _titleBar.Height);
+            _titleBar.Controls.Add(_pinButton);
 
             // Search Container
             var searchContainer = new SearchBoxContainer
@@ -640,9 +606,10 @@ namespace OneFinder
             mainPanel.Controls.Add(statusPanel);
             mainPanel.Controls.Add(optionsPanel);
             mainPanel.Controls.Add(searchContainer);
-            mainPanel.Controls.Add(titlePanel);
 
+            mainPanel.Layout += (s, e) => _titleBar.ContentLeft = mainPanel.Padding.Left; // 标志与搜索框左边对齐
             Controls.Add(mainPanel);
+            Controls.Add(_titleBar); // 后加的先停靠，占满最上面一行
         }
 
         // Search Logic
@@ -753,7 +720,7 @@ namespace OneFinder
                     {
                         if (searchVersion != _searchVersion) return;
                         FlushSearchResults(session);
-                        _activeSearch = null;
+                        EndSearch(session);
                         SetStatus(Loc.Get("StatusSearchCancelled"));
                         _progress.Visible = false;
                     });
@@ -765,7 +732,7 @@ namespace OneFinder
                         {
                             if (searchVersion != _searchVersion) return;
                             FlushSearchResults(session);
-                            _activeSearch = null;
+                            EndSearch(session);
                             string msg = ex is System.Runtime.InteropServices.COMException || ex is InvalidOperationException
                                 ? Loc.Get("ErrorCannotConnect")
                                 : Loc.Fmt("ErrorFormat", ex.Message);
@@ -811,12 +778,20 @@ namespace OneFinder
                 session.MatchesShown += AppendPageResult(pageResult);
                 session.PagesShown++;
             }
+            _titleBar.Quiet = true;
+        }
+
+        /// <summary>搜索中标题保持上一次的颜色（边输入边搜索时不闪），结束后才按有没有结果决定</summary>
+        private void EndSearch(SearchSession session)
+        {
+            _activeSearch = null;
+            _titleBar.Quiet = session.PagesShown > 0;
         }
 
         private void FinishSearch(SearchSession session)
         {
             FlushSearchResults(session);
-            _activeSearch = null;
+            EndSearch(session);
 
             string status = session.PagesShown == 0
                 ? Loc.Fmt("StatusNoResultsForQuery", session.Query)
@@ -844,6 +819,7 @@ namespace OneFinder
 
             _resultList.Reset();
             _currentResults.Clear();
+            _titleBar.Quiet = false;
             _progress.Visible = true;
             SetStatus(Loc.Get("StatusLoadingRecent"));
 
@@ -1673,24 +1649,14 @@ namespace OneFinder
             if (_statusLabel.Text != text) _statusLabel.Text = text;
         }
 
-        // 置顶按钮的两种字体只创建一次（原先每次切换都新建 Font 且不释放）
-        private readonly Font _pinFontOn = new("Segoe UI Emoji", 13f, FontStyle.Bold);
-        private readonly Font _pinFontOff = new("Segoe UI Emoji", 12f, FontStyle.Regular);
+        private readonly Font _pinFont = new(Glyphs.FontName, 12f);
 
         private void UpdatePinButtonState()
         {
             if (_pinButton == null) return;
 
-            if (this.TopMost)
-            {
-                _pinButton.ForeColor = ModernColors.Primary;
-                _pinButton.Font = _pinFontOn;
-            }
-            else
-            {
-                _pinButton.ForeColor = ModernColors.TextSecondary;
-                _pinButton.Font = _pinFontOff;
-            }
+            _pinButton.Pinned = TopMost;
+            _pinButton.ForeColor = _titleBar.Ink(Color.White);
         }
     }
 

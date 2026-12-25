@@ -11,6 +11,12 @@ namespace OneFinder
         public const string Page = "\uE7C3";
         public const string History = "\uE81C";
         public const string Close = "\uE711";
+        public const string Pin = "\uE718";
+        public const string Pinned = "\uE842";
+        public const string Minimize = "\uE921";
+        public const string Maximize = "\uE922";
+        public const string Restore = "\uE923";
+        public const string CloseWindow = "\uE8BB";
     }
 
     internal static class RoundedGraphics

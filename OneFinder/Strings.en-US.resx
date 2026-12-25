@@ -17,9 +17,6 @@
   <data name="WindowTitle" xml:space="preserve">
     <value>OneFinder — OneNote Full-Text Search</value>
   </data>
-  <data name="TitleLabel" xml:space="preserve">
-    <value>🔍OneFinder</value>
-  </data>
 
   <!-- MainForm — Search Controls -->
   <data name="SearchPlaceholder" xml:space="preserve">
@@ -37,9 +34,6 @@
   <!-- MainForm — Pin Button -->
   <data name="PinTooltip" xml:space="preserve">
     <value>Always on Top</value>
-  </data>
-  <data name="PinEmoji" xml:space="preserve">
-    <value>📌</value>
   </data>
 
   <!-- MainForm — Status Messages -->

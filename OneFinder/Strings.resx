@@ -17,9 +17,6 @@
   <data name="WindowTitle" xml:space="preserve">
     <value>OneFinder — OneNote 全文搜索</value>
   </data>
-  <data name="TitleLabel" xml:space="preserve">
-    <value>🔍OneFinder</value>
-  </data>
 
   <!-- MainForm — 搜索控件 -->
   <data name="SearchPlaceholder" xml:space="preserve">
@@ -37,9 +34,6 @@
   <!-- MainForm — 置顶按钮 -->
   <data name="PinTooltip" xml:space="preserve">
     <value>窗口置顶</value>
-  </data>
-  <data name="PinEmoji" xml:space="preserve">
-    <value>📌</value>
   </data>
 
   <!-- MainForm — 状态消息 -->
